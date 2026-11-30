@@ -17,7 +17,14 @@ import filterHallucinations from '../helpers/hallucinations.js'
 import { getChatPromptResponse } from '../helpers/llmChain.js'
 import { getModelChat, classificationLLMPlatform, classificationLLMModel } from '../helpers/getModelChat.js'
 import { getDmGoals } from '../../goals/loader.js'
-import { getEligibleGoals, composeSystemPrompt, getMinContributionMs } from '../helpers/promptComposer.js'
+import {
+  getEligibleGoals,
+  composeSystemPrompt,
+  getMinContributionMs,
+  filterAndSortGoalsByPriority,
+  buildGoalInstructions
+} from '../helpers/promptComposer.js'
+import { CACHE_BREAKPOINT_MARKER } from '../helpers/claudeHandler.js'
 import config from '../../config/config.js'
 
 interface AgentLike {
@@ -195,13 +202,20 @@ Calibrate your language register to this participant's own messages — vocabula
 - Vary the goals you apply.
 - Every question is worth asking — never imply otherwise.`
 
-  return composeSystemPrompt(base, {
+  // goalsToPursue (and so activeGoals here) can differ slightly per participant — see
+  // filterGoalsByParticipantRequirements — which would otherwise break the exact byte-prefix
+  // match prompt caching needs for every participant's call. Composed without goals so the
+  // (larger, participant-independent) prefix up to here is always identical, then the
+  // goal-dependent section is appended after the cache breakpoint as its own, uncached tail.
+  const stablePrompt = composeSystemPrompt(base, {
     conversationContext,
     behaviorPolicy,
-    goals: activeGoals,
     channelType: 'dm',
     personalityName
   })
+
+  const goalSection = buildGoalInstructions(filterAndSortGoalsByPriority(activeGoals), 'dm')
+  return goalSection ? `${stablePrompt}${CACHE_BREAKPOINT_MARKER}${goalSection}` : stablePrompt
 }
 
 function getCheckinDmAnalysisSchema(activeGoals: ConversationGoal[]) {
