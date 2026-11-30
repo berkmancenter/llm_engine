@@ -15,6 +15,7 @@ import transcript from '../helpers/transcript.js'
 import logger from '../../config/logger.js'
 import filterHallucinations from '../helpers/hallucinations.js'
 import { getChatPromptResponse } from '../helpers/llmChain.js'
+import { getModelChat, classificationLLMPlatform, classificationLLMModel } from '../helpers/getModelChat.js'
 import { getDmGoals } from '../../goals/loader.js'
 import { getEligibleGoals, composeSystemPrompt, getMinContributionMs } from '../helpers/promptComposer.js'
 import config from '../../config/config.js'
@@ -83,7 +84,12 @@ async function evaluateEventCondition(
   if (!recentTranscript?.trim()) return { passed: false, detail: null }
 
   try {
-    const llm = await agentInstance.getLLM()
+    // A plain true/false fact-check against the transcript, no participant-facing text — the
+    // fast/cheap classification model (same pattern as eventQuestionHandler.ts's visual check)
+    // suits this better than the full agent model every other call here uses.
+    const platform = (agentInstance.agentConfig?.classificationPlatform as string | undefined) || classificationLLMPlatform
+    const model = (agentInstance.agentConfig?.classificationModel as string | undefined) || classificationLLMModel
+    const llm = await getModelChat(platform, model)
     return await getChatPromptResponse(
       llm,
       'You are evaluating whether a condition about a live event is currently true, based on the recent transcript. Return only JSON.',
