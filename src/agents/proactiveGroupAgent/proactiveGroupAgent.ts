@@ -329,8 +329,7 @@ export default verify({
 
   async evaluate(userMessage: unknown) {
     // Proactive (periodic.proactive or cron), so the framework's "no new messages" skip never
-    // applies here. Skips only when no eligible goal is silenceCompatible, regardless of
-    // transcript activity — auto-stop already bounds how long a live event sits in real silence.
+    // applies here.
     const windowMs = ((this.agentConfig?.transcriptWindow as number | undefined) ?? 10) * 60 * 1000
     const cutoff = Date.now() - windowMs
     const messages = (this.conversation.messages ?? []) as IMessage[]
@@ -342,6 +341,21 @@ export default verify({
       const hasRecentTranscript = messages.some(
         (m) => m.channels?.includes('transcript') && m.createdAt && m.createdAt.getTime() >= cutoff
       )
+      // A live event (has a transcript channel) with nothing going on at all — no chat, no one
+      // talking — always skips, even for a silence-compatible goal: we don't want an LLM call
+      // every tick in a truly empty room. A chat-only conversation (e.g. Slack) keeps the
+      // exception below, since that's the whole point of a silence-compatible goal there.
+      const hasLiveTranscript = this.conversation.channels.some((c: IChannel) => c.name === 'transcript')
+      if (hasLiveTranscript && !hasRecentTranscript) {
+        logger.debug(`${this.name}: chat and transcript both quiet — skipping`)
+        return {
+          action: AgentMessageActions.OK,
+          userMessage,
+          userContributionVisible: false,
+          suggestion: undefined
+        }
+      }
+
       const groupChatGoals = getGroupChatGoals(resolveActiveGoals(this.conversation))
       const silenceCompatible = groupChatGoals.some((g) => g.silenceCompatible)
       if (!silenceCompatible) {
@@ -351,7 +365,7 @@ export default verify({
           }, no silence-compatible goal eligible — skipping`
         )
         return {
-          action: AgentMessageActions.REJECT,
+          action: AgentMessageActions.OK,
           userMessage,
           userContributionVisible: false,
           suggestion: undefined
