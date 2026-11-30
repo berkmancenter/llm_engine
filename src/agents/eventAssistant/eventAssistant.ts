@@ -558,7 +558,12 @@ export default verify({
   maxTokens: 2000,
   defaultTriggers: {
     perMessage: { directMessages: true, channels: [...GROUP_CHAT_CHANNELS, 'image-gen'], allowMessagesFromAgents: true },
-    periodic: { timerPeriod: 180, proactive: true }
+    // This tick's only job on a no-userMessage (periodic) fire is buildCheckinResponses — it
+    // doesn't change how often any one participant actually gets checked on (that's bounded by
+    // their own minContributionMinutes regardless of tick frequency), only how often the shared,
+    // once-per-tick work (event-condition evaluation, RAG retrieval) reruns while someone, out of
+    // potentially dozens of participants on their own independent schedules, is due.
+    periodic: { timerPeriod: 300, proactive: true }
   },
   agentConfig: {
     chatIntroMessage: `Welcome! I'm {{agentConfig.botName}}, your AI event assistant. This is a space to chat with other event participants. You can also ask me questions with an @{{agentConfig.botName}} mention. Just remember that everyone can see what you ask me here. Use the {{agentConfig.botName}} tab if you want to talk privately. Have fun!`,
