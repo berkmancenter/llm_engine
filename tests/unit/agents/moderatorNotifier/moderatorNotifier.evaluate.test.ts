@@ -32,15 +32,15 @@ function makeAgent(overrides: { messages?: ReturnType<typeof makeMessage>[]; tim
 }
 
 describe('moderatorNotifier evaluate', () => {
-  it('rejects when there is no participant activity at all', async () => {
+  it('returns OK (no contribution) when there is no participant activity at all', async () => {
     const agent = makeAgent({ messages: [] })
 
     const result = await moderatorNotifier.evaluate.call(agent, null)
 
-    expect(result.action).toBe(AgentMessageActions.REJECT)
+    expect(result.action).toBe(AgentMessageActions.OK)
   })
 
-  it('rejects when only other agents posted within the tick window', async () => {
+  it('returns OK (no contribution) when only other agents posted within the tick window', async () => {
     const now = new Date()
     const agent = makeAgent({
       messages: [
@@ -51,7 +51,7 @@ describe('moderatorNotifier evaluate', () => {
 
     const result = await moderatorNotifier.evaluate.call(agent, null)
 
-    expect(result.action).toBe(AgentMessageActions.REJECT)
+    expect(result.action).toBe(AgentMessageActions.OK)
   })
 
   it('contributes when a participant message is within the tick window', async () => {
@@ -68,7 +68,7 @@ describe('moderatorNotifier evaluate', () => {
     expect(result.action).toBe(AgentMessageActions.CONTRIBUTE)
   })
 
-  it('rejects when the only participant message is older than the tick window', async () => {
+  it('returns OK (no contribution) when the only participant message is older than the tick window', async () => {
     const now = new Date()
     const agent = makeAgent({
       timerPeriod: 120,
@@ -77,7 +77,7 @@ describe('moderatorNotifier evaluate', () => {
 
     const result = await moderatorNotifier.evaluate.call(agent, null)
 
-    expect(result.action).toBe(AgentMessageActions.REJECT)
+    expect(result.action).toBe(AgentMessageActions.OK)
   })
 
   it('respects a custom timerPeriod', async () => {

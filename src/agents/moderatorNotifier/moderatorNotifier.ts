@@ -308,7 +308,7 @@ ${results.map((r) => `* ${r.label}: ${r.count}`).join('\n')}`
     if (!hasRecentParticipantActivity) {
       logger.debug(`${this.name}: no recent participant activity — skipping`)
       return {
-        action: AgentMessageActions.REJECT,
+        action: AgentMessageActions.OK,
         userMessage,
         userContributionVisible: false,
         suggestion: undefined
