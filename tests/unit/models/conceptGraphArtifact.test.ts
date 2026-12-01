@@ -201,3 +201,74 @@ describe('concept graph node shape', () => {
     expect(error).toBeDefined()
   })
 })
+
+describe('folded concepts on a concept graph payload', () => {
+  const folded = (overrides = {}) => ({
+    id: 'c-revocation',
+    label: 'Revocation Latency',
+    foldedInto: 'c1',
+    gloss: 'How quickly revocation takes effect.',
+    conversationIds: ['conv1'],
+    contributions: ['k1'],
+    ...overrides
+  })
+
+  it('accepts a payload without foldedConcepts, as every version written before them is', () => {
+    const { error, value } = validate(graph())
+
+    expect(error).toBeUndefined()
+    expect(value).not.toHaveProperty('foldedConcepts')
+  })
+
+  it('accepts a folded concept record, with and without its optional fields', () => {
+    expect(validate(graph({ foldedConcepts: [folded({ forced: true })] })).error).toBeUndefined()
+    expect(validate(graph({ foldedConcepts: [{ id: 'c-x', label: 'X', foldedInto: 'c3' }] })).error).toBeUndefined()
+  })
+
+  it('has no size limit of its own: the cap belongs to the series refinement, not the schema', () => {
+    const concepts = Array.from({ length: 40 }, (_, i) => ({ id: `c${i}`, label: `Concept ${i}` }))
+    const foldedConcepts = Array.from({ length: 40 }, (_, i) => ({ id: `f${i}`, label: `Folded ${i}`, foldedInto: 'c0' }))
+
+    expect(validate({ concepts, contributions: [], originPrompts: [], foldedConcepts }).error).toBeUndefined()
+  })
+
+  it('rejects provenance, or any identifying key, on a folded concept', () => {
+    for (const extra of [{ provenance: { messageId: 'm1' } }, { messageId: 'm1' }, { pseudonym: 'Bold Aardvark' }]) {
+      expect(validate(graph({ foldedConcepts: [folded(extra)] })).error).toBeDefined()
+    }
+  })
+
+  it('requires an id, a label and the concept it was folded into', () => {
+    for (const key of ['id', 'label', 'foldedInto']) {
+      const record = folded()
+      delete record[key]
+      expect(validate(graph({ foldedConcepts: [record] })).error).toBeDefined()
+    }
+  })
+
+  it('rejects a folded concept id that collides with any other node', () => {
+    for (const id of ['c2', 'k1', 'c-revocation']) {
+      const foldedConcepts = id === 'c-revocation' ? [folded(), folded({ label: 'Other' })] : [folded({ id })]
+      const { error } = validate(graph({ foldedConcepts }))
+      expect(error?.message).toMatch(/Duplicate node id/)
+    }
+  })
+
+  it('rejects a fold into a concept that is not on the surface', () => {
+    const { error } = validate(graph({ foldedConcepts: [folded({ foldedInto: 'c-missing' })] }))
+
+    expect(error?.message).toMatch(/folded into unknown concept/)
+  })
+
+  it('rejects a folded concept listing a contribution that does not exist', () => {
+    const { error } = validate(graph({ foldedConcepts: [folded({ contributions: ['k-missing'] })] }))
+
+    expect(error?.message).toMatch(/unknown contribution/)
+  })
+
+  it('rejects a label that is both drawn and folded', () => {
+    const { error } = validate(graph({ foldedConcepts: [folded({ label: 'trust registry' })] }))
+
+    expect(error?.message).toMatch(/same label as a concept/)
+  })
+})

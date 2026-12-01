@@ -4,6 +4,7 @@ import {
   ConceptGraphPayload,
   GraphConcept,
   GraphContribution,
+  GraphFoldedConcept,
   GraphNodeProvenance,
   GraphOriginPrompt
 } from '../../types/index.types.js'
@@ -57,6 +58,19 @@ export interface ExtractionResult {
     provenance?: GraphNodeProvenance
   }[]
   originPrompts: { text: string; sourceRefs?: string[]; provenance?: GraphNodeProvenance }[]
+  /* Carried over from a stored graph's GraphFoldedConcept records, with `foldedInto` read back
+     as the survivor's label. The model never produces these. Each one is re-folded into its
+     survivor (or wherever that survivor is folded now) on the way through, so a fold made in an
+     earlier version stays made. */
+  foldedConcepts?: {
+    label: string
+    foldedInto: string
+    gloss?: string
+    conversationIds?: string[]
+    /* Contribution ids, not labels: carried ids survive assembly unless they collide. */
+    contributions?: string[]
+    forced?: boolean
+  }[]
 }
 
 /* Maps the [m#] tags the record was labelled with back to real message ids, so a node can
@@ -86,7 +100,68 @@ export interface AssemblyReport {
      from "consolidated for space," which is what this counts and GraphConcept.foldedFrom
      records. */
   foldedConcepts: number
+  /* Folded by the deterministic fallback rather than the model (see consolidate.ts' foldToCap). */
+  forcedFolds: number
+  /* Fold records lost because the concept they were folded into was dropped, or because the
+     record's own label failed the attribution check on carry-forward. */
+  droppedFoldedConcepts: number
+  /* Both counted in droppedContributions too, broken out because a fold is what usually causes
+     them: a contribution whose concepts a merge or fold collapsed onto one, and a second
+     contribution of the same kind over the same concepts. Each takes its statement with it,
+     counted in collapsedStatements. */
+  collapsedContributions: number
+  duplicateContributions: number
+  collapsedStatements: number
+  /* Extraction chunks that were retried once after a failed or empty answer, and those still
+     failing after the retry, which were skipped (fail-open: the rest of the graph is kept). */
+  extractionRetries: number
+  skippedChunks: number
+  /* Fold groups the session-balance post-check found dominated by one session (see
+     consolidate.ts' sessionBalance). Logged, never a failure. */
+  dominatedGroups: number
+  /* Survivors holding more than SOFT_MEMBER_CAP folded concepts in the final graph. Logged only. */
+  oversizedSurvivors: number
+  /* Per-stage fold counts of the cap fold (consolidate.ts' foldToCap), concepts removed by the
+     within-session stage, the cross-session bridging rounds and the any-grouping rounds, and how
+     many cross-session groups the bridging rounds made. forcedFolds counts the fallback. */
+  sessionStageFolds: number
+  bridgeStageFolds: number
+  bridgeGroups: number
+  tightenFolds: number
+  /* Proposals that removed too many concepts and were asked for again, and proposals trimmed
+     back to exactly what was needed. */
+  overshootRejections: number
+  overshootTrims: number
 }
+
+export const emptyAssemblyReport = (): AssemblyReport => ({
+  droppedConcepts: 0,
+  droppedContributions: 0,
+  droppedStatements: 0,
+  droppedOriginPrompts: 0,
+  droppedGlosses: 0,
+  mergedConcepts: 0,
+  foldedConcepts: 0,
+  forcedFolds: 0,
+  droppedFoldedConcepts: 0,
+  collapsedContributions: 0,
+  duplicateContributions: 0,
+  collapsedStatements: 0,
+  extractionRetries: 0,
+  skippedChunks: 0,
+  dominatedGroups: 0,
+  oversizedSurvivors: 0,
+  sessionStageFolds: 0,
+  bridgeStageFolds: 0,
+  bridgeGroups: 0,
+  tightenFolds: 0,
+  overshootRejections: 0,
+  overshootTrims: 0
+})
+
+/* Field-by-field sum, for a payload that has been through more than one assembly pass. */
+export const addReports = (a: AssemblyReport, b: AssemblyReport): AssemblyReport =>
+  Object.fromEntries(Object.keys(a).map((key) => [key, a[key] + (b[key] ?? 0)])) as unknown as AssemblyReport
 
 /* Case and punctuation folded away, so "Trust Registry", "trust registry" and "trust
    registries" collapse toward one concept instead of drawing three nodes for one idea. */
@@ -160,7 +235,16 @@ const carriedId = (id: string | undefined, taken: Set<string>) => {
  * of the group this call happens to encounter first in `results`: the survivor's own entry is
  * always what the merged node's gloss and provenance come from, and every other member's
  * label and gloss are recorded onto it (GraphConcept.foldedFrom / an appended gloss) rather
- * than silently discarded the way an ordinary alias's losing spelling is.
+ * than silently discarded the way an ordinary alias's losing spelling is, and each member gets
+ * a GraphFoldedConcept record in the payload's `foldedConcepts`.
+ *
+ * Folds already in the input are re-applied without being asked for: every carried
+ * `foldedConcepts` record, and every carried concept's `foldedFrom` (all a version written before
+ * the records existed has), seeds a group ahead of `foldedGroups`. That is what keeps a folded
+ * concept folded when a later event extracts it again. Chains resolve to their end, so a
+ * survivor folded in this call takes its own members along with it.
+ *
+ * `forced` marks every fold this call newly makes as the deterministic fallback's.
  */
 export interface AssemblyOptions {
   conversationId?: string
@@ -168,6 +252,7 @@ export interface AssemblyOptions {
   pollRefs?: PollRefMap
   aliases?: string[][]
   foldedGroups?: string[][]
+  forced?: boolean
 }
 
 /**
@@ -194,17 +279,16 @@ export const aliasedKey = (label: string, aliases: string[][] = []): string => {
 export const assembleGraph = (
   results: ExtractionResult[],
   safety: StatementCheckInput,
-  { conversationId, sourceRefs = new Map(), pollRefs = new Map(), aliases = [], foldedGroups = [] }: AssemblyOptions = {}
+  {
+    conversationId,
+    sourceRefs = new Map(),
+    pollRefs = new Map(),
+    aliases = [],
+    foldedGroups = [],
+    forced = false
+  }: AssemblyOptions = {}
 ): { payload: ConceptGraphPayload; report: AssemblyReport } => {
-  const report: AssemblyReport = {
-    droppedConcepts: 0,
-    droppedContributions: 0,
-    droppedStatements: 0,
-    droppedOriginPrompts: 0,
-    droppedGlosses: 0,
-    mergedConcepts: 0,
-    foldedConcepts: 0
-  }
+  const report = emptyAssemblyReport()
   const takenIds = new Set<string>()
 
   /* Folds every alias in a group onto the group's first entry, so the rest of assembly can
@@ -237,7 +321,15 @@ export const assembleGraph = (
      loop below needs to ask independently of ordinary alias resolution — see foldedLabel. */
   const foldTo = new Map<string, string>()
   const foldLeaderLabel = new Map<string, string>()
-  for (const group of foldedGroups) {
+  /* Folds a stored graph already made, ahead of this call's own so they win any conflict. */
+  const carriedRecords = results.flatMap((r) => r.foldedConcepts ?? [])
+  const carriedGroups = [
+    ...carriedRecords.map((record) => [record.foldedInto, record.label]),
+    ...results.flatMap((r) => (r.concepts ?? []).filter((c) => c.foldedFrom?.length)).map((c) => [c.label, ...c.foldedFrom!])
+  ]
+  /* Members already folded before this call; folding one again is not a new fold. */
+  const carriedMemberKeys = new Set(carriedGroups.flatMap((group) => group.slice(1).map(aliasKeyFor)))
+  for (const group of [...carriedGroups, ...foldedGroups]) {
     const display = group.find((label) => aliasKeyFor(label))
     if (!display) continue
     const leader = aliasKeyFor(display)
@@ -256,6 +348,23 @@ export const assembleGraph = (
         continue
       }
       foldTo.set(member, leader)
+    }
+  }
+  /* Every member points straight at the end of its chain: X into Y from a stored graph, then Y
+     into Z here, makes X a member of Z. A cycle can only come from inconsistent input; the
+     link that closes it is dropped. */
+  for (const member of [...foldTo.keys()]) {
+    const seen = new Set([member])
+    let root = foldTo.get(member)!
+    while (foldTo.has(root) && !seen.has(root)) {
+      seen.add(root)
+      root = foldTo.get(root)!
+    }
+    if (seen.has(root)) {
+      logger.warn(`conceptGraph: fold cycle through "${member}", leaving it unfolded`)
+      foldTo.delete(member)
+    } else {
+      foldTo.set(member, root)
     }
   }
   const keyFor = (label: string) => {
@@ -352,12 +461,76 @@ export const assembleGraph = (
      rule for it specifically — the survivor's own gloss and provenance must win regardless of
      processing order, since `results` here can be a single flattened extraction (see
      payloadToExtraction) with no guarantee the survivor's own entry precedes its members'.
-     Every folded-away entry is queued in `pendingFolds` instead, and applied once the whole
+     Every folded-away entry is queued in `foldRecords` instead, and applied once the whole
      loop has run and every slot's real survivor is known to exist. */
   const conceptIdByLabel = new Map<string, string>()
   const concepts: GraphConcept[] = []
   const conceptById = new Map<string, GraphConcept>()
-  const pendingFolds = new Map<string, { label: string; gloss?: string; conversationIds: string[] }[]>()
+  /* One per folded-away member, keyed by its own alias key: what becomes its GraphFoldedConcept
+     record, and what gets applied onto its survivor. `foldedFrom` is the member's own fold
+     history, moved onto the survivor with it. `previousKey` is where a carried record was folded
+     before, so a member that has itself just been folded can hand back what was its members'. */
+  const foldRecords = new Map<
+    string,
+    {
+      label: string
+      survivorKey: string
+      gloss?: string
+      conversationIds: string[]
+      foldedFrom: string[]
+      contributions: string[]
+      forced: boolean
+      previousKey?: string
+    }
+  >()
+  const recordFold = (
+    label: string,
+    entry: { gloss?: string; conversationIds: string[]; foldedFrom?: string[]; contributions?: string[]; forced?: boolean },
+    previousKey?: string
+  ) => {
+    const memberKey = aliasKeyFor(label)
+    const existing = foldRecords.get(memberKey)
+    if (!existing) {
+      foldRecords.set(memberKey, {
+        label,
+        survivorKey: keyFor(label),
+        gloss: entry.gloss,
+        conversationIds: [...entry.conversationIds],
+        foldedFrom: [...(entry.foldedFrom ?? [])],
+        contributions: [...(entry.contributions ?? [])],
+        forced: entry.forced ?? (forced && !carriedMemberKeys.has(memberKey)),
+        previousKey
+      })
+      return true
+    }
+    existing.gloss = existing.gloss ?? entry.gloss
+    existing.conversationIds = [...new Set([...existing.conversationIds, ...entry.conversationIds])]
+    existing.foldedFrom = [...new Set([...existing.foldedFrom, ...(entry.foldedFrom ?? [])])]
+    existing.contributions = [...new Set([...existing.contributions, ...(entry.contributions ?? [])])]
+    existing.previousKey = existing.previousKey ?? previousKey
+    return false
+  }
+  /* Carried records first, so a member a later event extracted again keeps its record's gloss
+     and fold flag rather than taking the new entry's. Its label is re-checked like any carried
+     text; one that no longer passes takes the record with it. */
+  for (const record of carriedRecords) {
+    const label = record.label?.trim()
+    if (!label) continue
+    if (!isFoldedAway(label) || checkStatement(label, safety).length > 0) {
+      report.droppedFoldedConcepts += 1
+      continue
+    }
+    recordFold(
+      label,
+      {
+        gloss: record.gloss,
+        conversationIds: record.conversationIds ?? [],
+        contributions: record.contributions,
+        forced: !!record.forced
+      },
+      aliasKeyFor(record.foldedInto)
+    )
+  }
   /* Keys whose node so far exists only as a placeholder created by a folded-away member that
      happened to be processed before its own survivor — see isFoldedAway below. Removed the
      moment the survivor's real entry arrives and claims it. */
@@ -390,9 +563,15 @@ export const assembleGraph = (
         report.droppedConcepts += 1
         continue
       }
-      if (!pendingFolds.has(key)) pendingFolds.set(key, [])
-      pendingFolds.get(key)!.push({ label, gloss: concept.gloss, conversationIds: sessionsOf(concept) })
-      report.foldedConcepts += 1
+      const isNew = recordFold(label, {
+        gloss: concept.gloss,
+        conversationIds: sessionsOf(concept),
+        foldedFrom: concept.foldedFrom
+      })
+      if (isNew && !carriedMemberKeys.has(aliasKeyFor(label))) {
+        report.foldedConcepts += 1
+        if (forced) report.forcedFolds += 1
+      }
       if (!conceptIdByLabel.has(key)) {
         /* No survivor slot yet — create a placeholder so contributions can still resolve
            against it. In the ordinary case the survivor's own entry appears somewhere else in
@@ -433,8 +612,7 @@ export const assembleGraph = (
         addSessions(node, memberSessions ?? [])
         /* Carry the survivor's own fold history (from an earlier version of this graph) onto
            the node too — lost otherwise, since only gloss/provenance were copied above. Merge
-           rather than overwrite: pendingFolds may already have queued this session's own
-           members onto this key by the time this runs. */
+           rather than overwrite, in case anything has already been recorded onto it. */
         if (concept.foldedFrom?.length) {
           node.foldedFrom = node.foldedFrom ?? []
           for (const foldedLabel of concept.foldedFrom)
@@ -469,21 +647,25 @@ export const assembleGraph = (
   }
 
   /* Apply every deferred fold onto whatever node actually ended up at each key — see the loop
-     above for why this has to wait until here. */
-  for (const [key, members] of pendingFolds) {
-    const id = conceptIdByLabel.get(key)
+     above for why this has to wait until here.
+
+     A member's own fold history moves with it, so folding a survivor keeps everything that had
+     been folded into it. A gloss the survivor already contains is not appended again: a carried
+     record is re-applied on every refinement, onto a gloss that already holds it. */
+  const recordIds = new Map<string, string>()
+  for (const [memberKey, member] of foldRecords) {
+    const id = conceptIdByLabel.get(member.survivorKey)
     const survivor = id ? conceptById.get(id) : undefined
     if (!survivor) continue
-    const seenGlosses = new Set(survivor.gloss ? [survivor.gloss] : [])
-    for (const member of members) {
-      addSessions(survivor, member.conversationIds)
-      survivor.foldedFrom = survivor.foldedFrom ?? []
-      if (!survivor.foldedFrom.includes(member.label)) survivor.foldedFrom.push(member.label)
-      const gloss = safeGloss(member.gloss)
-      if (gloss && !seenGlosses.has(gloss)) {
-        seenGlosses.add(gloss)
-        survivor.gloss = survivor.gloss ? `${survivor.gloss} ${gloss}` : gloss
-      }
+    recordIds.set(memberKey, idFor('c', memberKey, takenIds))
+    addSessions(survivor, member.conversationIds)
+    survivor.foldedFrom = survivor.foldedFrom ?? []
+    for (const label of [member.label, ...member.foldedFrom]) {
+      if (!survivor.foldedFrom.includes(label)) survivor.foldedFrom.push(label)
+    }
+    member.gloss = safeGloss(member.gloss)
+    if (member.gloss && !survivor.gloss?.includes(member.gloss)) {
+      survivor.gloss = survivor.gloss ? `${survivor.gloss} ${member.gloss}` : member.gloss
     }
   }
 
@@ -519,11 +701,15 @@ export const assembleGraph = (
        state (see the CONTRIBUTION schema's `concepts` comment in artifact.model/registry.ts)
        and is kept; it is only a fold collapsing what were originally two-or-more distinct
        endpoints down to one that is genuinely degenerate — a claim about nothing but
-       itself — and dropped below. */
+       itself — and dropped below, statement and all. */
     const rawIds = [...originalIds, ...addedIds]
     const conceptIds = [...new Set(rawIds)]
     if (conceptIds.length === 0 || (rawIds.length > 1 && conceptIds.length < 2)) {
       report.droppedContributions += 1
+      if (conceptIds.length > 0) {
+        report.collapsedContributions += 1
+        if (contribution.statement) report.collapsedStatements += 1
+      }
       continue
     }
 
@@ -532,6 +718,8 @@ export const assembleGraph = (
     const relationKey = `${canonical(kind)}::${[...conceptIds].sort().join('+')}`
     if (seenRelations.has(relationKey)) {
       report.droppedContributions += 1
+      report.duplicateContributions += 1
+      if (contribution.statement) report.collapsedStatements += 1
       continue
     }
     seenRelations.add(relationKey)
@@ -544,14 +732,22 @@ export const assembleGraph = (
 
     const originId = contribution.originPrompt ? promptIdByText.get(canonical(contribution.originPrompt)) : undefined
 
+    const id = carriedId(contribution.id, takenIds) ?? idFor('k', `${canonical(kind)}-${digest(relationKey)}`, takenIds)
     contributions.push({
-      id: carriedId(contribution.id, takenIds) ?? idFor('k', `${canonical(kind)}-${digest(relationKey)}`, takenIds),
+      id,
       kind,
       concepts: conceptIds,
       ...(statement && { statement }),
       ...(originId && { origin: originId }),
       ...provenanceFor(contribution.sourceRefs, contribution.provenance)
     })
+    /* A label that resolved through a fold: the contribution belonged to that member before it
+       was re-pointed at the survivor, and its record lists it. Only contributions kept here are
+       listed, so a record never points at one the fold collapsed. */
+    for (const label of [...(contribution.concepts ?? []), ...(contribution.extendedWith ?? [])]) {
+      const member = foldRecords.get(aliasKeyFor(label ?? ''))
+      if (member && !member.contributions.includes(id)) member.contributions.push(id)
+    }
   }
 
   /* A concept nothing relates to is a dead node in a graph whose whole point is the
@@ -569,8 +765,47 @@ export const assembleGraph = (
   const keptPrompts = originPrompts.filter((p) => referencedPrompts.has(p.id) || !!p.provenance?.pollId)
   report.droppedOriginPrompts += originPrompts.length - keptPrompts.length
 
+  /* A member that was itself a survivor until this call was named by its own members'
+     contributions too (they had been re-pointed at it) and carries their glosses appended to
+     its own. Both go back to the records they came from, which now sit beside it. */
+  for (const member of foldRecords.values()) {
+    const previous = member.previousKey ? foldRecords.get(member.previousKey) : undefined
+    if (!previous || previous === member) continue
+    previous.contributions = previous.contributions.filter((id) => !member.contributions.includes(id))
+    if (previous.gloss && member.gloss) previous.gloss = previous.gloss.split(` ${member.gloss}`).join('')
+  }
+
+  /* Records last, once it is known which survivors and contributions were kept. A record whose
+     survivor was dropped has nowhere left to hang. */
+  const keptConceptIds = new Set(keptConcepts.map((c) => c.id))
+  const keptContributionIds = new Set(contributions.map((k) => k.id))
+  const foldedConcepts: GraphFoldedConcept[] = []
+  for (const [memberKey, member] of foldRecords) {
+    const id = recordIds.get(memberKey)
+    const foldedInto = conceptIdByLabel.get(member.survivorKey)
+    if (!id || !foldedInto || !keptConceptIds.has(foldedInto)) {
+      report.droppedFoldedConcepts += 1
+      continue
+    }
+    const memberContributions = member.contributions.filter((k) => keptContributionIds.has(k))
+    foldedConcepts.push({
+      id,
+      label: member.label,
+      foldedInto,
+      ...(member.gloss && { gloss: member.gloss }),
+      ...(member.conversationIds.length > 0 && { conversationIds: member.conversationIds }),
+      ...(memberContributions.length > 0 && { contributions: memberContributions }),
+      ...(member.forced && { forced: true })
+    })
+  }
+
   return {
-    payload: { concepts: keptConcepts, contributions, originPrompts: keptPrompts },
+    payload: {
+      concepts: keptConcepts,
+      contributions,
+      originPrompts: keptPrompts,
+      ...(foldedConcepts.length > 0 && { foldedConcepts })
+    },
     report
   }
 }

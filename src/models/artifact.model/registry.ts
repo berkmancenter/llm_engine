@@ -62,6 +62,20 @@ const CONCEPT = Joi.object().keys({
   provenance: PROVENANCE
 })
 
+/* A concept folded into a surface one for space — see GraphFoldedConcept. No provenance key,
+   so a record cannot carry a messageId or pseudonym: Joi rejects the unknown key. No size limit
+   either: CONCEPT_CAP is the series refinement's own rule, not something every graph (a
+   hand-written one, a single conversation's) has to meet. */
+const FOLDED_CONCEPT = Joi.object().keys({
+  id: Joi.string().required(),
+  label: Joi.string().required(),
+  foldedInto: Joi.string().required(),
+  gloss: Joi.string(),
+  conversationIds: Joi.array().items(Joi.string()),
+  contributions: Joi.array().items(Joi.string()),
+  forced: Joi.boolean()
+})
+
 /* One conversation behind a series graph, ordered by event date. Ids and the event's own
    name and date only — nothing that identifies a participant. */
 const SESSION = Joi.object().keys({
@@ -100,8 +114,8 @@ const ORIGIN_PROMPT = Joi.object().keys({
  * The checks Joi's per-field rules cannot express, run once the individual nodes are known
  * to be well formed.
  *
- * Ids are unique across all three node arrays, not just within each one. A client builds a
- * single id-keyed map of every node to draw the graph, so a concept and a contribution
+ * Ids are unique across all the node arrays, folded concepts included, not just within each
+ * one. A client builds a single id-keyed map of every node to draw the graph, so a concept and a contribution
  * sharing an id silently loses one of them at render time rather than failing here.
  *
  * References have to resolve. A contribution naming a concept that is not in the payload,
@@ -110,10 +124,10 @@ const ORIGIN_PROMPT = Joi.object().keys({
  * that renders wrong for every future reader of that version.
  */
 const graphIntegrity = (payload, helpers) => {
-  const { concepts = [], contributions = [], originPrompts = [] } = payload
+  const { concepts = [], contributions = [], originPrompts = [], foldedConcepts = [] } = payload
 
   const seen = new Set<string>()
-  for (const node of [...concepts, ...contributions, ...originPrompts]) {
+  for (const node of [...concepts, ...contributions, ...originPrompts, ...foldedConcepts]) {
     if (seen.has(node.id)) return helpers.message(`Duplicate node id in graph: ${node.id}`)
     seen.add(node.id)
   }
@@ -134,6 +148,24 @@ const graphIntegrity = (payload, helpers) => {
     }
   }
 
+  /* A folded record hangs off a surface concept and lists surviving contributions; and one
+     label is either drawn or folded, never both, or a reader would find the idea twice. */
+  const contributionIds = new Set<string>(contributions.map((k) => k.id))
+  const surfaceLabels = new Set<string>(concepts.map((c) => c.label.toLowerCase().trim()))
+  for (const folded of foldedConcepts) {
+    if (!conceptIds.has(folded.foldedInto)) {
+      return helpers.message(`Folded concept ${folded.id} is folded into unknown concept: ${folded.foldedInto}`)
+    }
+    for (const contributionId of folded.contributions ?? []) {
+      if (!contributionIds.has(contributionId)) {
+        return helpers.message(`Folded concept ${folded.id} references unknown contribution: ${contributionId}`)
+      }
+    }
+    if (surfaceLabels.has(folded.label.toLowerCase().trim())) {
+      return helpers.message(`Folded concept ${folded.id} has the same label as a concept: ${folded.label}`)
+    }
+  }
+
   return payload
 }
 
@@ -149,7 +181,8 @@ const CONCEPT_GRAPH_PAYLOAD = Joi.object()
     concepts: Joi.array().items(CONCEPT).default([]),
     contributions: Joi.array().items(CONTRIBUTION).default([]),
     originPrompts: Joi.array().items(ORIGIN_PROMPT).default([]),
-    sessions: Joi.array().items(SESSION)
+    sessions: Joi.array().items(SESSION),
+    foldedConcepts: Joi.array().items(FOLDED_CONCEPT)
   })
   .required()
   .custom(graphIntegrity)

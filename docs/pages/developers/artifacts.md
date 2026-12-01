@@ -6,19 +6,19 @@ An artifact is something a conversation produces that outlives it: a concept map
 
 An `Artifact` has:
 
-| Field                  | Meaning                                                                                                             |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `type`                 | The kind of artifact. Today: `ConceptGraphArtifact` or `DocumentArtifact`. Clients pick a renderer from this value. |
-| `scope`                | `conversation` for a single event, `topic` for a whole series.                                                      |
-| `topic`                | Always set, even for a conversation-scoped artifact, so a topic listing is one query.                               |
-| `conversation`         | Set only when `scope` is `conversation`.                                                                            |
-| `title`, `description` | What a client shows in a list.                                                                                      |
-| `currentVersion`       | The version a plain read returns.                                                                                   |
-| `currentVersionNumber` | The highest version number claimed so far. Starts at 0 and also acts as the allocator for the next number.          |
-| `locked`               | When true, no further versions can be appended. The artifact and its history stay readable.                         |
-| `createdBy`            | The user or agent that made it.                                                                                     |
+| Field                  | Meaning                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`                 | The kind of artifact. Today: `ConceptGraphArtifact` or `DocumentArtifact`. Clients pick a renderer from this value.                                                                         |
+| `scope`                | `conversation` for a single event, `topic` for a whole series.                                                                                                                              |
+| `topic`                | Always set, even for a conversation-scoped artifact, so a topic listing is one query.                                                                                                       |
+| `conversation`         | Set only when `scope` is `conversation`.                                                                                                                                                    |
+| `title`, `description` | What a client shows in a list.                                                                                                                                                              |
+| `currentVersion`       | The version a plain read returns.                                                                                                                                                           |
+| `currentVersionNumber` | The highest version number claimed so far. Starts at 0 and also acts as the allocator for the next number.                                                                                  |
+| `locked`               | When true, no further versions can be appended. The artifact and its history stay readable.                                                                                                 |
+| `createdBy`            | The user or agent that made it.                                                                                                                                                             |
 | `generationStatus`     | `ready`, `pending`, or `failed`. Tracks a background generation run — see "Generating a concept graph" below. Absent on an artifact that predates this field, which is the same as `ready`. |
-| `generationError`      | Set alongside `generationStatus: failed`, with a short reason. Cleared once a new generation starts or succeeds.    |
+| `generationError`      | Set alongside `generationStatus: failed`, with a short reason. Cleared once a new generation starts or succeeds.                                                                            |
 
 An `ArtifactVersion` holds one revision: the `payload`, a 1-based `versionNumber`, who wrote it, an optional `note`, and a creation time. Nothing ever edits a version. A new revision is always a new version, so an artifact's history is the full list of its versions.
 
@@ -30,7 +30,9 @@ A concept graph payload has three node arrays:
 - `contributions`: relationships between concepts, stored as nodes rather than edges so one contribution can join three or more concepts. Each has a `kind` (the short label a client renders) and an optional `statement` (the sentence behind it).
 - `originPrompts`: the questions or prompts a concept or contribution came out of.
 
-Ids must be unique across all three arrays, and every reference (a contribution's `concepts`, a node's `origin`) must resolve. The registry enforces both, because the payload is stored as a Mixed field and nothing else would.
+A series (topic) graph can also carry two optional fields: `sessions`, the conversations behind it, and `foldedConcepts`, the concepts folded away to keep it within its size cap (see "Folding to the size cap" below). Neither is drawn as a node.
+
+Ids must be unique across all the arrays, folded concepts included, and every reference (a contribution's `concepts`, a node's `origin`, a folded concept's `foldedInto` and `contributions`) must resolve. No label may be both a concept's and a folded concept's. The registry enforces all of this, because the payload is stored as a Mixed field and nothing else would.
 
 Any node may carry `provenance`: a `conversationId`, `messageId`, or `pseudonym`. Clients must never render `messageId` or `pseudonym`. Graphs are built from events held under the Chatham House Rule, and either field re-identifies a participant to anyone holding the read passcode. `conversationId` is safe to draw and is what lets a series graph colour nodes by the session that raised them.
 
@@ -110,20 +112,36 @@ Re-running is safe and is the intended way to redo an extraction. Both versions 
 
 After a conversation's graph is written, the same extraction is folded into the topic's graph. The topic graph is refined rather than rebuilt: the existing payload is read back, merged with the new concepts and contributions, aliases between the two vocabularies are resolved, and the result is saved as the topic artifact's next version. Each event therefore leaves one version behind, and the version history of a series graph records how the series' understanding developed. When `POST /v1/artifacts/generate` is called with a `topicId` and no event has handed over an extraction, the service reads every conversation in the topic in order, carrying the vocabulary forward. That is the slow path and exists for backfilling.
 
+#### Folding to the size cap
+
+A series graph holds at most `CONCEPT_CAP` (24, in `topicGraph.ts`) concepts in every version it writes. This is a hard limit. When a refinement assembles more than that, `foldToCap` in `consolidate.ts` folds concepts into related ones until it fits:
+
+1. Up to `MAX_FOLD_ROUNDS` (3) times, the model is shown every concept, with its gloss, how connected it is and how many sessions it came up in, and told how many it must fold away. It may group any concepts together. Its answer is checked: labels it invented or paraphrased are dropped, and a concept can belong to one group only and cannot be both folded and a survivor. A round that proposes nothing usable moves on to the next.
+2. If the model call fails, or the graph is still over the cap after the last round, a fixed rule makes the remaining folds: the least connected concepts are folded, each into the remaining concept it shares the most neighbours and words with. These folds are marked `forced`.
+3. If the graph is somehow still over the cap after that, the job fails. That would be a bug in the fallback, not a property of the data.
+
+A fold writes no new text. The survivor keeps its own label and provenance, gains the folded concept's label in `foldedFrom` and its sessions in `conversationIds`, and has the folded concept's gloss appended to its own. The folded concept gets a record in `foldedConcepts` with its own label, gloss and sessions, the ids of the contributions that named it before they were re-pointed at the survivor, and `forced` when the fallback made the fold. A record has no provenance, so it never carries a message id or pseudonym. Every record's `foldedInto` names a concept on the surface: when a survivor is itself folded later, its records move to the new survivor.
+
+A contribution whose concepts a fold collapses onto one concept, or that becomes a duplicate of another contribution of the same kind over the same concepts, is dropped with its statement. The assembly report counts these (`collapsedContributions`, `duplicateContributions`, `collapsedStatements`), and the job logs them.
+
+Folds are sticky. Each refinement re-applies every fold the current version holds, from its `foldedConcepts` records (or, for a version written before those existed, from `foldedFrom`). A later event that extracts a folded concept again lands on its survivor, and that label is kept out of alias resolution. `reset` is the only way to undo a fold: it ignores the current version and recomputes every fold from the raw transcripts.
+
+The version note says how many concepts were folded, and how many of those the fallback made.
+
 ### REST endpoints
 
 All under `/v1/artifacts`. The OpenAPI page at `/v1/docs` on a running server has the full request and response schemas.
 
-| Method and path                                                  | Right             | Purpose                                                                                                                                                        |
-| ---------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /artifacts`                                                | `manageArtifacts` | Create an artifact with its first version. The response is the only one that carries the passcode.                                                             |
-| `GET /artifacts?topicId=<id>` or `?conversationId=<id>`          | `listArtifacts`   | List a container's artifacts, newest first, with the current version inlined.                                                                                  |
+| Method and path                                                  | Right             | Purpose                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /artifacts`                                                | `manageArtifacts` | Create an artifact with its first version. The response is the only one that carries the passcode.                                                                                                                                                                                                                |
+| `GET /artifacts?topicId=<id>` or `?conversationId=<id>`          | `listArtifacts`   | List a container's artifacts, newest first, with the current version inlined.                                                                                                                                                                                                                                     |
 | `POST /artifacts/generate`                                       | `manageArtifacts` | Claim or create a concept-graph artifact and enqueue a background job to build or refine it. Always returns 202 immediately with the artifact at `generationStatus: 'pending'` (or the already-in-flight artifact, unchanged, if one was already pending). Watch the artifact or the socket for `ready`/`failed`. |
-| `GET /artifacts/passcode?topicId=<id>` or `?conversationId=<id>` | `manageArtifacts` | Read (and mint if needed) a container's artifact passcode. Authorized as a write, since it hands out read access.                                              |
-| `GET /artifacts/{artifactId}`                                    | `getArtifact`     | One artifact at its current version.                                                                                                                           |
-| `POST /artifacts/{artifactId}/versions`                          | `manageArtifacts` | Append a version.                                                                                                                                              |
-| `GET /artifacts/{artifactId}/versions`                           | `getArtifact`     | Paginated version history, newest first.                                                                                                                       |
-| `GET /artifacts/{artifactId}/versions/{n}`                       | `getArtifact`     | One numbered version.                                                                                                                                          |
+| `GET /artifacts/passcode?topicId=<id>` or `?conversationId=<id>` | `manageArtifacts` | Read (and mint if needed) a container's artifact passcode. Authorized as a write, since it hands out read access.                                                                                                                                                                                                 |
+| `GET /artifacts/{artifactId}`                                    | `getArtifact`     | One artifact at its current version.                                                                                                                                                                                                                                                                              |
+| `POST /artifacts/{artifactId}/versions`                          | `manageArtifacts` | Append a version.                                                                                                                                                                                                                                                                                                 |
+| `GET /artifacts/{artifactId}/versions`                           | `getArtifact`     | Paginated version history, newest first.                                                                                                                                                                                                                                                                          |
+| `GET /artifacts/{artifactId}/versions/{n}`                       | `getArtifact`     | One numbered version.                                                                                                                                                                                                                                                                                             |
 
 Every `GET` accepts `artifactPasscode` as a query parameter.
 

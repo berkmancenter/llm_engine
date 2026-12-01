@@ -3,12 +3,12 @@ import { jest } from '@jest/globals'
 import type { ExtractionResult } from '../../../src/services/conceptGraph/assemble.js'
 
 /*
- * Exercises refineTopicGraph's cap-triggering glue itself — the block in index.ts that
- * checks payload.concepts.length against CONCEPT_CAP, computes degree, splits candidates from
- * central concepts, and calls proposeConsolidations before applying the fold. Everything on
- * either side of that glue already has its own isolated coverage: proposeConsolidations in
+ * Exercises refineTopicGraph's cap glue itself — the block in index.ts that checks
+ * payload.concepts.length against CONCEPT_CAP and hands the payload to foldToCap, plus the
+ * sticky folds assembly re-applies from the stored version. Everything on either side of that
+ * glue already has its own isolated coverage: proposeConsolidations and foldToCap in
  * consolidate.test.ts, and the fold-application path through assembleGraph in assemble.test.ts.
- * This is the one thing neither of those exercises as wired code.
+ * This is what neither of those exercises as wired code: a version actually written.
  *
  * Mocked at the llmChain boundary, same as consolidate.test.ts/aliasResolution.test.ts — the
  * only reliable way to mock an ES module here (see tests/CLAUDE.md). getModelChat itself is
@@ -85,11 +85,17 @@ const underCapExtraction = (): ExtractionResult => ({
 
 /** Routes the one mocked LLM entry point to the right canned answer for whichever pass is
  *  asking, identified by a distinctive substring of that pass's own system prompt. */
-function mockModelResponses(consolidationFolds: { into: string; fold: string[] }[]) {
+function mockModelResponses(consolidationFolds: { into: string; fold: string[] }[] | Error) {
   mockGetChatPromptResponse.mockImplementation(async (_llm: unknown, systemPrompt: string) => {
     if (systemPrompt.includes('tidying the concept list')) return { groups: [] } // ALIAS_PROMPT
     if (systemPrompt.includes('Chatham House Rule')) return { flagged: [] } // SCREEN_PROMPT
-    if (systemPrompt.includes('trimming an overgrown concept map')) return { folds: consolidationFolds } // CONSOLIDATE_PROMPT
+    if (systemPrompt.includes('trimming an overgrown concept map')) {
+      // CONSOLIDATE_PROMPT
+      if (consolidationFolds instanceof Error) throw consolidationFolds
+      return { folds: consolidationFolds }
+    }
+    // RELINK_PROMPT, on a refinement that has a prior version.
+    if (systemPrompt.includes('maintaining a concept map')) return { extensions: [] }
     throw new Error(`refineTopicGraph.cap.test: unexpected prompt: ${systemPrompt.slice(0, 80)}`)
   })
 }
@@ -139,9 +145,95 @@ describe('refineTopicGraph, folding a graph that has outgrown CONCEPT_CAP', () =
     // removes one.
     expect(result.version.payload.concepts).toHaveLength(CONCEPT_CAP)
     expect(result.version.note).toMatch(/folded/i)
-    // Versioning already preserves the pre-fold detail — the note should say so rather than
-    // reading as if the fold were the only record of it.
-    expect(result.version.note).toMatch(/previous version/i)
+    // The folded concept is still in this version, under its survivor — the note should say so
+    // rather than reading as if it were gone.
+    expect(result.version.note).toMatch(/listed under the concept it was folded into/i)
+    expect(result.version.payload.foldedConcepts).toEqual([
+      expect.objectContaining({
+        label: 'Leaf 1',
+        foldedInto: result.version.payload.concepts.find((c) => c.label === 'Hub Concept').id
+      })
+    ])
+  })
+
+  it('still writes a version within the cap when the consolidation model errors', async () => {
+    mockModelResponses(new Error('model unavailable'))
+
+    const result = await conceptGraphService.refineTopicGraph(topic._id.toString(), agent, {
+      results: [overCapExtraction()],
+      texts: [],
+      knownIdentities: []
+    })
+
+    expect(consolidationCalls()).toHaveLength(1)
+    expect(result.version.payload.concepts.length).toBeLessThanOrEqual(CONCEPT_CAP)
+    expect(result.report.forcedFolds).toBeGreaterThan(0)
+  })
+
+  it('folds a graph three times the cap down to it with a model that never folds, and says so', async () => {
+    mockModelResponses([])
+    const leaves = CONCEPT_CAP * 3
+    const extraction: ExtractionResult = {
+      concepts: [{ label: 'Hub Concept' }, ...Array.from({ length: leaves }, (_, i) => ({ label: `Leaf ${i + 1}` }))],
+      contributions: Array.from({ length: leaves }, (_, i) => ({
+        kind: `relates ${i + 1}`,
+        concepts: ['Hub Concept', `Leaf ${i + 1}`]
+      })),
+      originPrompts: []
+    }
+
+    const result = await conceptGraphService.refineTopicGraph(topic._id.toString(), agent, {
+      results: [extraction],
+      texts: [],
+      knownIdentities: []
+    })
+
+    const { payload } = result.version
+    expect(payload.concepts.length).toBeLessThanOrEqual(CONCEPT_CAP)
+    // Every concept that went in is either still drawn or recorded as folded.
+    const accounted = new Set([...payload.concepts.map((c) => c.label), ...payload.foldedConcepts.map((f) => f.label)])
+    expect(accounted.size).toBe(leaves + 1)
+    expect(result.report.forcedFolds).toBe(payload.foldedConcepts.length)
+    expect(result.version.note).toContain(`within ${CONCEPT_CAP}`)
+    expect(result.version.note).toMatch(/grouped automatically/)
+  })
+
+  it('re-folds a concept a later event extracts again, without asking the model to consolidate', async () => {
+    mockModelResponses([{ into: 'Hub Concept', fold: ['Leaf 1'] }])
+    await conceptGraphService.refineTopicGraph(topic._id.toString(), agent, {
+      results: [overCapExtraction()],
+      texts: [],
+      knownIdentities: []
+    })
+    mockGetChatPromptResponse.mockClear()
+
+    const result = await conceptGraphService.refineTopicGraph(topic._id.toString(), agent, {
+      results: [
+        {
+          concepts: [{ label: 'Leaf 1' }, { label: 'Leaf 2' }],
+          contributions: [{ kind: 'echoes', concepts: ['Leaf 1', 'Leaf 2'] }],
+          originPrompts: []
+        }
+      ],
+      texts: [],
+      knownIdentities: []
+    })
+
+    const { payload } = result.version
+    const hub = payload.concepts.find((c) => c.label === 'Hub Concept')
+    expect(consolidationCalls()).toHaveLength(0)
+    expect(payload.concepts).toHaveLength(CONCEPT_CAP)
+    expect(payload.concepts.map((c) => c.label)).not.toContain('Leaf 1')
+    const echoes = payload.contributions.find((k) => k.kind === 'echoes')
+    expect(echoes.concepts).toContain(hub.id)
+    expect(payload.foldedConcepts).toEqual([
+      expect.objectContaining({ label: 'Leaf 1', foldedInto: hub.id, contributions: [echoes.id] })
+    ])
+    // A folded label is kept out of alias resolution.
+    const aliasCall = mockGetChatPromptResponse.mock.calls.find(([, prompt]) =>
+      (prompt as string).includes('tidying the concept list')
+    )
+    if (aliasCall) expect(aliasCall[3].labels.split('\n')).not.toContain('Leaf 1')
   })
 
   it('does not invoke the fold path for a graph that stays within CONCEPT_CAP', async () => {

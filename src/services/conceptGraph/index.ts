@@ -36,10 +36,11 @@ import {
   SessionConversation,
   resolveConceptAliases,
   KNOWN_CONCEPT_LIMIT,
-  CONCEPT_CAP
+  CONCEPT_CAP,
+  foldedLabels
 } from './topicGraph.js'
 import { applyRelinks, proposeRelinks } from './relink.js'
-import { proposeConsolidations, ConsolidationCandidate } from './consolidate.js'
+import { foldToCap } from './consolidate.js'
 import { ConceptGraphPayload, IBaseUser } from '../../types/index.types.js'
 import schedule from '../../jobs/schedule.js'
 
@@ -95,6 +96,21 @@ interface GraphSources {
 interface SourceMessage {
   _id: unknown
   owner?: unknown
+}
+
+/*
+ * A reset run's input to the fold, saved at the point extraction and alias resolution finish.
+ * Extraction is nondeterministic (the same series yields a different number of concepts run to
+ * run), so fold strategies can only be compared fairly on one fixed input. Dev tooling only
+ * (scripts/conceptGraphFrozen.ts): nothing in production sets `frozen` or `onExtraction`, and
+ * both only take effect on a reset.
+ */
+export interface FrozenExtraction {
+  version: 1
+  results: ExtractionResult[]
+  texts: string[]
+  sourceMessages: SourceMessage[]
+  aliases: string[][]
 }
 
 /**
@@ -375,6 +391,39 @@ const extractFromChunk = async (
   return result as ExtractionResult
 }
 
+export interface ExtractionStats {
+  retries: number
+  skipped: number
+}
+
+const isEmptyExtraction = (result?: ExtractionResult | null) =>
+  !result || ((result.concepts ?? []).length === 0 && (result.contributions ?? []).length === 0)
+
+/*
+ * One chunk's extraction, retried once if the first attempt throws (the model's answer was not
+ * parseable, say) or comes back with nothing at all. A flaky chunk otherwise silently costs a
+ * whole slice of an event. Still fail-open: after the retry the error is rethrown for the caller
+ * to log and skip, except that an answer which is empty twice is returned as is, since a chunk
+ * can genuinely hold no concepts.
+ */
+export const extractWithRetry = async (
+  extract: () => Promise<ExtractionResult>,
+  label: string,
+  onRetry: () => void
+): Promise<ExtractionResult> => {
+  let firstFailure: unknown
+  try {
+    const first = await extract()
+    if (!isEmptyExtraction(first)) return first
+    firstFailure = 'empty extraction'
+  } catch (error) {
+    firstFailure = error
+  }
+  onRetry()
+  logger.warn(`conceptGraph: ${label} failed (${firstFailure}), retrying once`)
+  return extract()
+}
+
 /* The series graph as it stands, for vocabulary and for relinking. */
 const currentTopicGraph = async (topicId?: string) => {
   if (!topicId) return { artifact: null, payload: undefined as ConceptGraphPayload | undefined }
@@ -410,7 +459,11 @@ const applyIdentityScreen = async (
 ): Promise<{ payload: ConceptGraphPayload; report: AssemblyReport }> => {
   /* Screened together in one call, tracked by what each line came from so a flag can be
      turned back into the right removal. */
-  const candidates: { text: string; kind: 'statement' | 'concept' | 'gloss' | 'prompt'; id: string }[] = [
+  const candidates: {
+    text: string
+    kind: 'statement' | 'concept' | 'gloss' | 'prompt' | 'foldedLabel' | 'foldedGloss'
+    id: string
+  }[] = [
     ...payload.contributions
       .filter((c) => c.statement)
       .map((c) => ({ text: c.statement!, kind: 'statement' as const, id: c.id })),
@@ -419,7 +472,14 @@ const applyIdentityScreen = async (
        and the same "smallest thing that carries the risk" rule applies: a flagged gloss
        costs its own sentence, not the concept it describes. */
     ...payload.concepts.filter((c) => c.gloss).map((c) => ({ text: c.gloss!, kind: 'gloss' as const, id: c.id })),
-    ...payload.originPrompts.map((p) => ({ text: p.text, kind: 'prompt' as const, id: p.id }))
+    ...payload.originPrompts.map((p) => ({ text: p.text, kind: 'prompt' as const, id: p.id })),
+    /* A folded concept's label and gloss were screened while it was still on the surface, but
+       a later event can extract it again, and that wording has only been through assembly's
+       exact checks. Same rules as a concept's own. */
+    ...(payload.foldedConcepts ?? []).map((f) => ({ text: f.label, kind: 'foldedLabel' as const, id: f.id })),
+    ...(payload.foldedConcepts ?? [])
+      .filter((f) => f.gloss)
+      .map((f) => ({ text: f.gloss!, kind: 'foldedGloss' as const, id: f.id }))
   ]
 
   const flagged = await screenForIdentities(
@@ -440,14 +500,21 @@ const applyIdentityScreen = async (
   const unsafeConcepts = flaggedOf('concept')
   const unsafeGlosses = flaggedOf('gloss')
   const unsafePrompts = flaggedOf('prompt')
+  const unsafeFoldedLabels = flaggedOf('foldedLabel')
+  const unsafeFoldedGlosses = flaggedOf('foldedGloss')
+  const unsafeFoldedLabelText = new Set(
+    (payload.foldedConcepts ?? []).filter((f) => unsafeFoldedLabels.has(f.id)).map((f) => f.label)
+  )
 
   const concepts = payload.concepts
     .filter((c) => !unsafeConcepts.has(c.id))
     .map((c) => {
-      const { origin, gloss, ...rest } = c
+      const { origin, gloss, foldedFrom, ...rest } = c
+      const safeFoldedFrom = foldedFrom?.filter((label) => !unsafeFoldedLabelText.has(label))
       return {
         ...rest,
         ...(gloss && !unsafeGlosses.has(c.id) && { gloss }),
+        ...(safeFoldedFrom?.length && { foldedFrom: safeFoldedFrom }),
         ...(origin && !unsafePrompts.has(origin) && { origin })
       }
     })
@@ -463,14 +530,31 @@ const applyIdentityScreen = async (
       }
     })
 
+  /* A record goes with its label, or with the concept it was folded into; it keeps only the
+     contributions still standing. */
+  const keptConceptIds = new Set(concepts.map((c) => c.id))
+  const keptContributionIds = new Set(contributions.map((k) => k.id))
+  const foldedConcepts = (payload.foldedConcepts ?? [])
+    .filter((f) => !unsafeFoldedLabels.has(f.id) && keptConceptIds.has(f.foldedInto))
+    .map((f) => {
+      const { gloss, contributions: folded, ...rest } = f
+      const kept = folded?.filter((id) => keptContributionIds.has(id))
+      return {
+        ...rest,
+        ...(gloss && !unsafeFoldedGlosses.has(f.id) && { gloss }),
+        ...(kept?.length && { contributions: kept })
+      }
+    })
+
   return {
-    payload: { concepts, contributions, originPrompts },
+    payload: { concepts, contributions, originPrompts, ...(foldedConcepts.length > 0 && { foldedConcepts }) },
     report: {
       ...report,
+      droppedFoldedConcepts: report.droppedFoldedConcepts + ((payload.foldedConcepts?.length ?? 0) - foldedConcepts.length),
       droppedConcepts: report.droppedConcepts + unsafeConcepts.size,
       droppedContributions: report.droppedContributions + (payload.contributions.length - contributions.length),
       droppedStatements: report.droppedStatements + unsafeStatements.size,
-      droppedGlosses: report.droppedGlosses + unsafeGlosses.size,
+      droppedGlosses: report.droppedGlosses + unsafeGlosses.size + unsafeFoldedGlosses.size,
       droppedOriginPrompts: report.droppedOriginPrompts + unsafePrompts.size
     }
   }
@@ -518,10 +602,20 @@ export const generateConceptGraph = async (conversationId: string, caller: IBase
   const knownConcepts = knownConceptLabels(seriesPayload)
   const chunks = chunkSources(taggedLines)
   const results: ExtractionResult[] = []
+  const stats: ExtractionStats = { retries: 0, skipped: 0 }
   for (const [index, chunk] of chunks.entries()) {
     try {
-      results.push(await extractFromChunk(llm, chunk, conversationId, index, knownConcepts))
+      results.push(
+        await extractWithRetry(
+          () => extractFromChunk(llm, chunk, conversationId, index, knownConcepts),
+          `chunk ${index} of ${chunks.length} for ${conversationId}`,
+          () => {
+            stats.retries += 1
+          }
+        )
+      )
     } catch (error) {
+      stats.skipped += 1
       /* One chunk failing costs that slice of the event, not the whole map. The graph is a
          summary, so a partial one is still worth writing — and the alternative is throwing
          away every chunk that did succeed. */
@@ -614,9 +708,11 @@ export const generateConceptGraph = async (conversationId: string, caller: IBase
  * @param options.reset Recompute from the raw transcripts alone, ignoring the graph's current
  *   version as a merge source. An ordinary re-run still folds the current version in — see
  *   `prior` below — which is right for redoing a bad extraction but means a past fold or a
- *   too-low CONCEPT_CAP can never be undone by just raising the cap and re-running: the
- *   folded concept's own node is gone, and only its label survives, on its survivor's
- *   `foldedFrom`. Reset exists for that one case, is never sent by the client, and is not
+ *   too-low CONCEPT_CAP can never be undone by just raising the cap and re-running: every
+ *   fold the current version holds is re-applied (a folded concept stays folded even when a
+ *   later event extracts it again), and the folded concept survives only as its
+ *   `foldedConcepts` record (or, on a version from before those, a label in its survivor's
+ *   `foldedFrom`). Reset exists for that one case, is never sent by the client, and is not
  *   meant to be routine — every conversation gets re-read and re-merged from nothing, so it
  *   costs what a full backfill costs. The pre-reset graph is never lost either way: this
  *   still writes through `appendVersion`, so it stays in the artifact's version history.
@@ -635,7 +731,15 @@ export const refineTopicGraph = async (
   /* `onConversation` is called once per conversation the backfill reads, so a caller running
      this inside a locked job can renew its lock as it goes: a long series can outlast the
      lock otherwise. A failure in it is logged, never allowed to fail the run. */
-  options?: { reset?: boolean; onConversation?: () => void | Promise<void> }
+  options?: {
+    reset?: boolean
+    onConversation?: () => void | Promise<void>
+    /* Dev tooling seam, off by default: on a reset, fold from this saved extraction instead of reading
+       the transcripts and calling the extractor and alias resolution again. */
+    frozen?: FrozenExtraction
+    /* Dev tooling seam, off by default: on a reset that extracted, receives what was extracted. */
+    onExtraction?: (extraction: FrozenExtraction) => void
+  }
 ) => {
   const requestedReset = options?.reset ?? false
   if (requestedReset) logger.info(`conceptGraph: topic ${topicId} resetting — recomputing from the raw transcripts alone`)
@@ -665,6 +769,7 @@ export const refineTopicGraph = async (
   }
   const reset = requestedReset || staleCarryForward
 
+  const extractionStats: ExtractionStats = { retries: 0, skipped: 0 }
   let results: ExtractionResult[] = staleCarryForward ? [] : incoming?.results ?? []
   let texts: string[] = staleCarryForward ? [] : incoming?.texts ?? []
   // every message read for this refinement, for the provenance record
@@ -676,7 +781,13 @@ export const refineTopicGraph = async (
      takes this path too, even on the (currently theoretical) chance it was called alongside
      an `incoming` extraction — resetting from anything less than the whole series would defeat
      the point of it. */
-  if (reset || results.length === 0) {
+  const frozen = reset ? options?.frozen : undefined
+  if (frozen) {
+    logger.info(`conceptGraph: topic ${topicId} folding from a frozen extraction, not extracting`)
+    results = [...frozen.results]
+    texts = [...frozen.texts]
+    sourceMessages = [...frozen.sourceMessages]
+  } else if (reset || results.length === 0) {
     /* Walked in order, carrying the vocabulary forward: each conversation is offered what the
        earlier ones established, so a backfill builds the same crossings the incremental path
        would have built had the feature existed at the time. */
@@ -711,12 +822,12 @@ export const refineTopicGraph = async (
       }
       for (const [index, chunk] of chunkSources(sources.taggedLines).entries()) {
         try {
-          const extracted = await extractFromChunk(
-            llm,
-            chunk,
-            conversationId,
-            index,
-            accumulated.slice(0, KNOWN_CONCEPT_LIMIT)
+          const extracted = await extractWithRetry(
+            () => extractFromChunk(llm, chunk, conversationId, index, accumulated.slice(0, KNOWN_CONCEPT_LIMIT)),
+            `chunk ${index} for ${conversation._id}`,
+            () => {
+              extractionStats.retries += 1
+            }
           )
           /* Stamped here, as with the poll seed above: this single assembleGraph call spans
              every conversation, so no one `conversationId` option could say which a node
@@ -732,7 +843,10 @@ export const refineTopicGraph = async (
             if (concept.label && !accumulated.includes(concept.label)) accumulated.push(concept.label)
           }
         } catch (error) {
-          logger.warn(`conceptGraph: topic ${topicId} chunk ${index} failed for ${conversation._id}: ${error}`)
+          extractionStats.skipped += 1
+          logger.warn(
+            `conceptGraph: topic ${topicId} chunk ${index} failed for ${conversation._id} after a retry, skipping it: ${error}`
+          )
         }
       }
     }
@@ -754,7 +868,17 @@ export const refineTopicGraph = async (
      same idea comes back in different words, and only a reader who understands both can say
      they are the same — so the merge is proposed here and applied deterministically below. */
   const labels = [...new Set(results.flatMap((r) => (r.concepts ?? []).map((c) => c.label)))]
-  const aliases = await resolveConceptAliases(llm, labels, topicId)
+  /* A label the stored graph folded away is re-folded by assembly, so it is kept out of alias
+     resolution: aliased onto some other concept, it would pull that concept into the fold too. */
+  const folded = new Set(prior ? foldedLabels(priorPayload).map((label) => aliasedKey(label)) : [])
+  const aliases =
+    frozen?.aliases ??
+    (await resolveConceptAliases(
+      llm,
+      labels.filter((label) => !folded.has(aliasedKey(label))),
+      topicId
+    ))
+  if (reset && !frozen) options?.onExtraction?.({ version: 1, results, texts, sourceMessages, aliases })
 
   /*
    * Reconsider what the series already believed, now that this event has introduced concepts
@@ -782,6 +906,13 @@ export const refineTopicGraph = async (
     { aliases, conversationId: incoming?.conversationId, pollRefs: incoming?.pollRefs }
   )
   let { payload, report } = await applyIdentityScreen(llm, assembled.payload, topicId, assembled.report)
+  report = { ...report, extractionRetries: extractionStats.retries, skippedChunks: extractionStats.skipped }
+  if (extractionStats.retries > 0 || extractionStats.skipped > 0) {
+    logger.info(
+      `conceptGraph: topic ${topicId} extraction retried ${extractionStats.retries} chunk(s), ` +
+        `skipped ${extractionStats.skipped}`
+    )
+  }
 
   logger.info(
     `conceptGraph: topic ${topicId} -> ${payload.concepts.length} concepts, ${payload.contributions.length} ` +
@@ -800,46 +931,25 @@ export const refineTopicGraph = async (
    * runs here, on the finished payload, rather than earlier alongside alias resolution: it
    * needs the real, final degree of every concept — how many contributions actually touch it
    * — which only exists once assembly and the identity screen are both done.
+   *
+   * The cap is hard: every version written here holds at most CONCEPT_CAP concepts. Folds an
+   * earlier version made were already re-applied by assembly above, so this only runs when
+   * the graph is genuinely over.
    */
   if (payload.concepts.length > CONCEPT_CAP) {
-    const degree = new Map<string, number>()
-    for (const contribution of payload.contributions) {
-      for (const id of contribution.concepts) degree.set(id, (degree.get(id) ?? 0) + 1)
-    }
-    const byDegreeAsc = [...payload.concepts].sort((a, b) => (degree.get(a.id) ?? 0) - (degree.get(b.id) ?? 0))
-    const overBy = payload.concepts.length - CONCEPT_CAP
-    const toCandidate = (c: (typeof payload.concepts)[number]): ConsolidationCandidate => ({
-      label: c.label,
-      gloss: c.gloss,
-      degree: degree.get(c.id) ?? 0
-    })
-    const candidates = byDegreeAsc.slice(0, overBy).map(toCandidate)
-    const central = byDegreeAsc.slice(overBy).map(toCandidate)
-
-    const foldedGroups = await proposeConsolidations(llm, candidates, central, topicId)
-    if (foldedGroups.length > 0) {
-      /* The whole current payload becomes just another extraction to merge, the same trick
-         `prior` already plays above — one code path folds concepts the same way it merges
-         chunks of a transcript or sessions of a series. `aliases` is left empty: alias
-         resolution has already run for this refinement, and this second pass exists only to
-         apply the folds just proposed. */
-      const folded = assembleGraph([payloadToExtraction(payload)], { sourceTexts: texts, knownIdentities }, { foldedGroups })
-      payload = folded.payload
-      report = {
-        ...report,
-        droppedConcepts: report.droppedConcepts + folded.report.droppedConcepts,
-        droppedContributions: report.droppedContributions + folded.report.droppedContributions,
-        droppedStatements: report.droppedStatements + folded.report.droppedStatements,
-        droppedGlosses: report.droppedGlosses + folded.report.droppedGlosses,
-        droppedOriginPrompts: report.droppedOriginPrompts + folded.report.droppedOriginPrompts,
-        foldedConcepts: report.foldedConcepts + folded.report.foldedConcepts,
-        mergedConcepts: report.mergedConcepts + folded.report.mergedConcepts
-      }
-      logger.info(
-        `conceptGraph: topic ${topicId} folded ${folded.report.foldedConcepts} concept(s) into related ones, ` +
-          `now ${payload.concepts.length}/${CONCEPT_CAP}`
-      )
-    }
+    const foldSessions = buildSessions(payloadConversationIds(payload), conversations as unknown as SessionConversation[])
+    /* Date only, never the title: a title is free text that has not been screened yet. */
+    const sessionLabels = new Map(
+      foldSessions.map((s) => [s.conversationId, `Session ${s.order}${s.date ? ` (${s.date.slice(0, 10)})` : ''}`])
+    )
+    ;({ payload, report } = await foldToCap(
+      llm,
+      payload,
+      report,
+      { sourceTexts: texts, knownIdentities },
+      topicId,
+      sessionLabels
+    ))
   }
 
   /* Every conversation the graph now draws on, resolved to title and date. Computed on the
@@ -868,10 +978,11 @@ export const refineTopicGraph = async (
     }
   }
 
+  const forcedNote = report.forcedFolds > 0 ? ` (${report.forcedFolds} grouped automatically)` : ''
   const foldNote =
     report.foldedConcepts > 0
-      ? ` — folded ${report.foldedConcepts} concept${report.foldedConcepts === 1 ? '' : 's'} into related ones to stay ` +
-        `readable; see the previous version for each on its own`
+      ? ` — folded ${report.foldedConcepts} concept${report.foldedConcepts === 1 ? '' : 's'}${forcedNote} into ` +
+        `related ones to stay within ${CONCEPT_CAP}; each is still listed under the concept it was folded into`
       : ''
   const conversationCount = `${conversations.length} conversation${conversations.length === 1 ? '' : 's'}`
   let noteBody: string
@@ -884,7 +995,12 @@ export const refineTopicGraph = async (
   } else {
     noteBody = `Built from ${conversationCount}`
   }
-  const note = noteBody + foldNote
+  const skippedNote =
+    report.skippedChunks > 0
+      ? ` — ${report.skippedChunks} extraction chunk${report.skippedChunks === 1 ? '' : 's'} could not be read ` +
+        `and ${report.skippedChunks === 1 ? 'was' : 'were'} left out`
+      : ''
+  const note = noteBody + foldNote + skippedNote
   /* Names the version whose payload was merged in. That payload is carried forward as is, so it can hold content
      from messages hidden since it was written: its own provenance (not this one's source list) says what it came from. */
   const carriedFrom = prior ? (existing?.currentVersion as { _id?: unknown } | undefined)?._id : undefined

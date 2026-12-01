@@ -1,0 +1,73 @@
+/* eslint-disable no-console */
+/**
+ * Dev tooling: compare concept-graph fold strategies on identical input.
+ *
+ *   capture <topicId> <out.json>   Run a reset refinement (live LLM) and save its extraction, taken after
+ *                                  extraction and alias resolution and before any folding.
+ *   fold <topicId> <in.json>       Run a reset refinement that folds from a saved extraction: no transcripts
+ *                                  are read and no extraction or alias call is made.
+ *
+ * Both write a new version to the database MONGODB_URL points at, so aim it at a throwaway local database.
+ * Options: --caller=<baseUserId> (required, an existing user that may write the artifact).
+ * Run from a build: NODE_ENV=development MONGODB_URL=... node dist/scripts/conceptGraphFrozen.js fold ...
+ */
+import fs from 'node:fs'
+import mongoose from 'mongoose'
+import { pathToFileURL } from 'node:url'
+import config from '../src/config/config.js'
+import BaseUser from '../src/models/user.model/baseUser.model.js'
+import conceptGraphService, { FrozenExtraction } from '../src/services/conceptGraph/index.js'
+import {
+  describeFrozenExtraction,
+  parseFrozenExtraction,
+  serializeFrozenExtraction
+} from '../src/services/conceptGraph/frozenExtraction.js'
+
+export const parseArgs = (args: string[]) => {
+  const [command, topicId, file, ...rest] = args
+  if (command !== 'capture' && command !== 'fold') throw new Error('usage: capture|fold <topicId> <file.json> --caller=<id>')
+  if (!topicId || !mongoose.isValidObjectId(topicId)) throw new Error('a valid topic id is required')
+  if (!file) throw new Error('a file path is required')
+  const caller = rest.find((a) => a.startsWith('--caller='))?.split('=')[1]
+  if (!caller || !mongoose.isValidObjectId(caller)) throw new Error('--caller=<baseUserId> is required')
+  return { command, topicId, file, caller }
+}
+
+export default async function conceptGraphFrozen(args: string[]) {
+  const { command, topicId, file, caller } = parseArgs(args)
+  const frozen = command === 'fold' ? parseFrozenExtraction(fs.readFileSync(file, 'utf8')) : undefined
+  if (frozen) console.log('frozen extraction:', JSON.stringify(describeFrozenExtraction(frozen)))
+  try {
+    await mongoose.connect(config.mongoose.url, config.mongoose.options)
+    const user = await BaseUser.findById(caller).exec()
+    if (!user) throw new Error('caller not found')
+    let captured: FrozenExtraction | undefined
+    const result = await conceptGraphService.refineTopicGraph(topicId, user, undefined, {
+      reset: true,
+      frozen,
+      onExtraction: (extraction) => {
+        captured = extraction
+        /* Written as soon as it exists, so a failure further on does not lose a costly extraction. */
+        if (command === 'capture') fs.writeFileSync(file, serializeFrozenExtraction(extraction), { mode: 0o660 })
+      }
+    })
+    if (command === 'capture') {
+      if (!captured) throw new Error('nothing was extracted')
+      console.log('captured:', JSON.stringify(describeFrozenExtraction(captured)), '->', file)
+    }
+    console.log('report:', JSON.stringify(result?.report ?? null))
+  } finally {
+    await mongoose.disconnect()
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await conceptGraphFrozen(process.argv.slice(2))
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exitCode = 1
+  }
+  /* The service layer leaves timers and sockets open, which would keep this process alive after the run. */
+  process.exit()
+}
