@@ -41,7 +41,7 @@ import {
 } from './topicGraph.js'
 import { applyRelinks, proposeRelinks } from './relink.js'
 import { foldToCap } from './consolidate.js'
-import { ConceptGraphPayload, IBaseUser } from '../../types/index.types.js'
+import { ConceptGraphPayload, GenerationProvenance, GraphNodeProvenance, IBaseUser } from '../../types/index.types.js'
 import schedule from '../../jobs/schedule.js'
 
 /*
@@ -111,6 +111,18 @@ export interface FrozenExtraction {
   texts: string[]
   sourceMessages: SourceMessage[]
   aliases: string[][]
+  /* What each event's own graph is assembled against (its texts, tag maps, messages). Optional: a file captured before
+     event graphs existed has none, and the event graphs then re-read these from the database, without any model call. */
+  eventSources?: EventSources[]
+}
+
+/* One event's reading material, in the form a file can hold (tag maps as entry lists). */
+export interface EventSources {
+  conversationId: string
+  texts: string[]
+  messages: SourceMessage[]
+  sourceRefs: [string, string][]
+  pollRefs: [string, string][]
 }
 
 /**
@@ -560,6 +572,279 @@ const applyIdentityScreen = async (
   }
 }
 
+/* The conversation's own concept graph artifact (the oldest live one, as saveEventGraph picks it), with its current version. */
+const currentEventGraph = async (conversationId: string) => {
+  const artifact = await Artifact.findOne({
+    conversation: conversationId,
+    __t: CONCEPT_GRAPH_ARTIFACT,
+    isDeleted: { $ne: true }
+  })
+    .sort('createdAt')
+    .populate('currentVersion')
+    .exec()
+  const version = artifact?.currentVersion as
+    | { payload?: ConceptGraphPayload; provenance?: { hiddenSetHash?: string } }
+    | undefined
+  return { artifact, payload: version?.payload, hiddenHash: version?.provenance?.hiddenSetHash }
+}
+
+/*
+ * The folds an event's previous version made, as an extraction result that carries nothing else, or undefined when
+ * there are none to carry (no previous version, or one written before folds existed and under the cap).
+ *
+ * Event graph folds are sticky on an ordinary re-run, the way the series' are: every fold record of the previous version seeds assembly, so a member that is extracted again lands under the same
+ * survivor instead of being regrouped. What is NOT carried is the previous version's concepts and contributions: a re-run
+ * re-reads the event, so the new extraction is the content and the old folds only decide how it is grouped. The
+ * contribution ids on the records are dropped for the same reason (the members' own contributions are re-pointed by
+ * assembly). A reset never calls this: it re-extracts and refolds from scratch.
+ */
+const stickyFolds = (prior?: ConceptGraphPayload): ExtractionResult | undefined => {
+  if (!prior?.foldedConcepts?.length) return undefined
+  const foldedConcepts = (payloadToExtraction(prior).foldedConcepts ?? []).map((record) => ({
+    ...record,
+    contributions: undefined
+  }))
+  return foldedConcepts.length > 0 ? { concepts: [], contributions: [], originPrompts: [], foldedConcepts } : undefined
+}
+
+/* The previous version's payload of an event's graph, to take its folds from; undefined when there is none, or when the
+   hidden set has changed since it was written (its labels and glosses could carry what has been hidden since, so, as for
+   the series, it is not merged and the event is regrouped from its readable messages alone). */
+const priorEventFolds = async (conversationId: string): Promise<ConceptGraphPayload | undefined> => {
+  const { payload, hiddenHash } = await currentEventGraph(conversationId)
+  if (!payload?.foldedConcepts?.length) return undefined
+  const now = await hiddenSetHash([conversationId])
+  return (hiddenHash ?? (await hiddenSetHash([]))) === now ? payload : undefined
+}
+
+/*
+ * Assembles one event's graph from its extraction, screens it for identities, and folds it down to CONCEPT_CAP.
+ * Shared by the event's own run (generateConceptGraph) and by a series backfill or reset, so an event graph is built the
+ * same way wherever it comes from.
+ *
+ * An event graph is held to the same hard cap as the series, with the same machinery (foldToCap: exact-number asks,
+ * overshoot reject/trim, the soft member cap, the opposed-positions veto, the deterministic fallback with forced
+ * marking), and the order is the series' own: assemble, identity screen, then fold. Folding writes no text, so nothing
+ * needs screening again. An event is one session, so foldToCap (scope 'event') skips its per-session and bridging
+ * stages and goes straight to grouping rounds; at or under the cap it is not called at all. What was grouped stays
+ * readable in the graph's own foldedConcepts records.
+ *
+ * `prior` is the event's previous version (an ordinary re-run, not a reset): its folds are re-applied, see stickyFolds.
+ * The series never reads the folded result: it folds from the unfolded extraction it was handed.
+ */
+const buildEventGraph = async (
+  llm,
+  results: ExtractionResult[],
+  source: {
+    texts: string[]
+    knownIdentities: string[]
+    conversationId: string
+    sourceRefs: SourceRefMap
+    pollRefs: PollRefMap
+  },
+  prior?: ConceptGraphPayload
+) => {
+  const { texts, knownIdentities, conversationId, sourceRefs, pollRefs } = source
+  const sticky = stickyFolds(prior)
+  const assembled = assembleGraph(
+    sticky ? [sticky, ...results] : results,
+    { sourceTexts: texts, knownIdentities },
+    { conversationId, sourceRefs, pollRefs }
+  )
+  /* The exact checks inside assembleGraph have run by here; this is the pass that catches
+     what no list could — an unrecorded name, an identifying affiliation. Only the free text
+     is screened, since ids carry no prose. */
+  const screened = await applyIdentityScreen(llm, assembled.payload, conversationId, assembled.report)
+  if (screened.payload.concepts.length <= CONCEPT_CAP) return screened
+  return foldToCap(
+    llm,
+    screened.payload,
+    screened.report,
+    { sourceTexts: texts, knownIdentities },
+    conversationId,
+    undefined,
+    undefined,
+    'event'
+  )
+}
+
+/* The reader-facing sentence for what a fold did, never using the word "folded": the series and event notes share it. */
+const groupedNote = (report: AssemblyReport) => {
+  if (report.foldedConcepts <= 0) return ''
+  const forced = report.forcedFolds > 0 ? ` (${report.forcedFolds} grouped automatically)` : ''
+  return (
+    ` — grouped ${report.foldedConcepts} concept${report.foldedConcepts === 1 ? '' : 's'}${forced} into ` +
+    `related themes to stay within ${CONCEPT_CAP}; each is still listed under the theme it was grouped into`
+  )
+}
+
+/* Counters for the logs (internal wording is fine there). */
+const foldSummary = (report: AssemblyReport) =>
+  `folded ${report.foldedConcepts} (forced ${report.forcedFolds}; stages: session ${report.sessionStageFolds}, ` +
+  `bridge ${report.bridgeStageFolds}, tighten ${report.tightenFolds}; overshoot rejected ${report.overshootRejections}, ` +
+  `trimmed ${report.overshootTrims}; over-5 survivors ${report.oversizedSurvivors}; collapsed contributions ` +
+  `${report.collapsedContributions}, duplicates ${report.duplicateContributions}, statements lost ${report.collapsedStatements})`
+
+/* Writes an event graph as a version of the conversation's graph artifact, creating the artifact when it has none. */
+const saveEventGraph = async (
+  conversation: { _id: unknown; name?: string },
+  graph: { payload: ConceptGraphPayload; note: string; provenance: GenerationProvenance },
+  caller: IBaseUser
+) => {
+  const conversationId = String(conversation._id)
+  /* Append to this conversation's existing graph if it has one, so a re-run is version 2
+     rather than a second artifact sitting beside the first. */
+  const existing = await Artifact.findOne({
+    conversation: conversationId,
+    __t: CONCEPT_GRAPH_ARTIFACT,
+    isDeleted: { $ne: true }
+  })
+    .sort('createdAt')
+    .exec()
+  if (existing) {
+    const version = await artifactService.appendVersion(existing._id!.toString(), graph, caller)
+    return { artifact: existing, version }
+  }
+  return artifactService.createArtifact(
+    {
+      type: CONCEPT_GRAPH_ARTIFACT,
+      conversationId,
+      title: `Concept map — ${conversation.name}`,
+      description: 'Concepts the event turned on, and how the discussion related them. Generated after the event.',
+      ...graph
+    },
+    caller
+  )
+}
+
+const eventNote = (messageCount: number, withSeries = false, report?: AssemblyReport) =>
+  `Generated from ${messageCount} message${messageCount === 1 ? '' : 's'} in the event record${
+    withSeries ? ', together with the series graph' : ''
+  }${report ? groupedNote(report) : ''}`
+
+/* The conversation a backfill extraction result was read from: its nodes carry that stamp (see the backfill loop). */
+const resultConversation = (result: ExtractionResult): string | undefined =>
+  [...result.concepts, ...result.contributions, ...result.originPrompts]
+    .map((node) => node.provenance?.conversationId)
+    .find(Boolean)
+
+/* A backfill result with the conversation stamp removed, so assembly can resolve each node's own message from the
+   conversation's tag map, as it does for an event's own run. A poll seed keeps its provenance: it names its poll. */
+const unstamped = <T extends { provenance?: GraphNodeProvenance }>(node: T): T => {
+  if (!node.provenance || node.provenance.pollId) return node
+  const rest = { ...node }
+  delete rest.provenance
+  return rest
+}
+
+const toEventSources = (conversationId: string, sources: GraphSources): EventSources => ({
+  conversationId,
+  texts: sources.texts,
+  messages: sources.messages,
+  sourceRefs: [...sources.sourceRefs],
+  pollRefs: [...sources.pollRefs]
+})
+
+/*
+ * Gives every event of a series its own graph, from the extraction a series backfill or reset already holds: no
+ * further extraction call, only the identity screen per event. An event with too little content, or nothing that
+ * survives assembly, gets no artifact (as with its own run), and one that fails is logged and left out rather than
+ * failing the series. Returns the conversation id to artifact id map the series' sessions link to.
+ * Events are not expected to exceed ~15 in a series, so they are written one after another with no batching.
+ */
+const writeEventGraphs = async (
+  llm,
+  backfillResults: ExtractionResult[],
+  conversations: { _id: unknown; name?: string }[],
+  knownIdentities: string[],
+  eventSources: EventSources[] | undefined,
+  caller: IBaseUser,
+  /* An ordinary backfill re-applies each event's previous folds (see stickyFolds); a reset, or a rebuild after the hidden set
+     changed, re-extracts and refolds every event from scratch. */
+  carryFolds = false
+) => {
+  const written = new Map<string, string>()
+  const stored = new Map((eventSources ?? []).map((e) => [e.conversationId, e]))
+  for (const conversation of conversations) {
+    const conversationId = String(conversation._id)
+    try {
+      const eventResults = backfillResults
+        .filter((r) => resultConversation(r) === conversationId)
+        .map((r) => ({
+          concepts: r.concepts.map(unstamped),
+          contributions: r.contributions.map(unstamped),
+          originPrompts: r.originPrompts.map(unstamped)
+        }))
+      if (eventResults.length === 0) continue
+      /* A file captured before event graphs existed has no per-event sources: read them again (database only). */
+      const sources =
+        stored.get(conversationId) ?? toEventSources(conversationId, await loadSources(conversation, knownIdentities))
+      const totalChars = sources.texts.reduce((sum, t) => sum + t.length, 0)
+      if (totalChars < MIN_SOURCE_CHARS) {
+        logger.info(
+          `conceptGraph: conversation ${conversationId} has too little content for its own graph (${totalChars} chars)`
+        )
+        continue
+      }
+      const { payload, report } = await buildEventGraph(
+        llm,
+        eventResults,
+        {
+          texts: sources.texts,
+          knownIdentities,
+          conversationId,
+          sourceRefs: new Map(sources.sourceRefs),
+          pollRefs: new Map(sources.pollRefs)
+        },
+        carryFolds ? await priorEventFolds(conversationId) : undefined
+      )
+      logger.info(
+        `conceptGraph: ${conversationId} (with its series) -> ${payload.concepts.length} concepts (cap ${CONCEPT_CAP}), ` +
+          `${payload.contributions.length} contributions (dropped ${report.droppedConcepts} concepts, ` +
+          `${report.droppedContributions} contributions, ${report.droppedStatements} statements; ${foldSummary(report)})`
+      )
+      if (payload.contributions.length === 0) {
+        logger.info(`conceptGraph: nothing survived assembly for ${conversationId}, not writing an artifact`)
+        continue
+      }
+      const provenance = await buildProvenance('conceptGraph', [conversationId], sources.messages)
+      const { artifact } = await saveEventGraph(
+        conversation,
+        { payload, note: eventNote(sources.texts.length, true, report), provenance },
+        caller
+      )
+      written.set(conversationId, String(artifact!._id))
+    } catch (error) {
+      logger.warn(`conceptGraph: could not write the graph of conversation ${conversationId} with its series: ${error}`)
+    }
+  }
+  return written
+}
+
+/* The event graph artifact each of these conversations (of this topic) has, by conversation id. The oldest wins, as
+   in saveEventGraph. Looked up rather than carried, so a refinement keeps links the previous version had and finds
+   those an earlier version predates; an artifact with no version yet (a claim in flight) is not linked. */
+const eventGraphIds = async (topicId: string, conversationIds: string[]): Promise<Map<string, string>> => {
+  const artifacts = await Artifact.find({
+    topic: topicId,
+    scope: 'conversation',
+    conversation: { $in: conversationIds },
+    __t: CONCEPT_GRAPH_ARTIFACT,
+    isDeleted: { $ne: true },
+    currentVersion: { $exists: true }
+  })
+    .sort('createdAt')
+    .select('conversation')
+    .lean()
+    .exec()
+  const ids = new Map<string, string>()
+  for (const a of artifacts) {
+    const key = String(a.conversation)
+    if (!ids.has(key)) ids.set(key, String(a._id))
+  }
+  return ids
+}
+
 /**
  * Builds the graph for a finished conversation and writes it as an artifact version.
  *
@@ -637,17 +922,24 @@ export const generateConceptGraph = async (conversationId: string, caller: IBase
     })
   }
 
-  const assembled = assembleGraph(results, { sourceTexts: texts, knownIdentities }, { conversationId, sourceRefs, pollRefs })
-
-  /* The exact checks inside assembleGraph have run by here; this is the pass that catches
-     what no list could — an unrecorded name, an identifying affiliation. Only the free text
-     is screened, since ids carry no prose. */
-  const { payload, report } = await applyIdentityScreen(llm, assembled.payload, conversationId, assembled.report)
+  const { payload, report } = await buildEventGraph(
+    llm,
+    results,
+    {
+      texts,
+      knownIdentities,
+      conversationId,
+      sourceRefs,
+      pollRefs
+    },
+    await priorEventFolds(conversationId)
+  )
   logger.info(
-    `conceptGraph: ${conversationId} -> ${payload.concepts.length} concepts, ${payload.contributions.length} contributions, ` +
-      `${payload.originPrompts.length} prompts (dropped ${report.droppedConcepts} concepts, ` +
-      `${report.droppedContributions} contributions, ${report.droppedStatements} statements, ` +
-      `${report.droppedOriginPrompts} prompts; merged ${report.mergedConcepts})`
+    `conceptGraph: ${conversationId} -> ${payload.concepts.length} concepts (cap ${CONCEPT_CAP}), ` +
+      `${payload.contributions.length} contributions, ${payload.originPrompts.length} prompts ` +
+      `(dropped ${report.droppedConcepts} concepts, ${report.droppedContributions} contributions, ` +
+      `${report.droppedStatements} statements, ${report.droppedOriginPrompts} prompts; merged ${report.mergedConcepts}; ` +
+      `${foldSummary(report)})`
   )
 
   if (payload.contributions.length === 0) {
@@ -655,39 +947,17 @@ export const generateConceptGraph = async (conversationId: string, caller: IBase
     return null
   }
 
-  /* Append to this conversation's existing graph if it has one, so a re-run is version 2
-     rather than a second artifact sitting beside the first. */
-  const existing = await Artifact.findOne({
-    conversation: conversationId,
-    __t: CONCEPT_GRAPH_ARTIFACT,
-    isDeleted: { $ne: true }
-  })
-    .sort('createdAt')
-    .exec()
-
-  const note = `Generated from ${texts.length} message${texts.length === 1 ? '' : 's'} in the event record`
+  const note = eventNote(texts.length, false, report)
   // every message the extraction read (hidden ones were already left out by loadSources)
   const provenance = await buildProvenance('conceptGraph', [conversationId], messages)
 
-  if (existing) {
-    const version = await artifactService.appendVersion(existing._id!.toString(), { payload, note, provenance }, caller)
-    return { artifact: existing, version, report, results, knownIdentities, texts, pollRefs, sourceMessages: messages }
-  }
-
-  const { artifact, version } = await artifactService.createArtifact(
-    {
-      type: CONCEPT_GRAPH_ARTIFACT,
-      conversationId,
-      title: `Concept map — ${conversation.name}`,
-      description: 'Concepts the event turned on, and how the discussion related them. Generated after the event.',
-      payload,
-      note,
-      provenance
-    },
-    caller
-  )
   /* The raw extraction rides along so a topic refinement triggered by the same event can
      merge it without paying for the transcript to be read a second time. */
+  const { artifact, version } = await saveEventGraph(
+    { _id: conversationId, name: conversation.name },
+    { payload, note, provenance },
+    caller
+  )
   return { artifact, version, report, results, knownIdentities, texts, pollRefs, sourceMessages: messages }
 }
 
@@ -739,6 +1009,9 @@ export const refineTopicGraph = async (
     frozen?: FrozenExtraction
     /* Dev tooling seam, off by default: on a reset that extracted, receives what was extracted. */
     onExtraction?: (extraction: FrozenExtraction) => void
+    /* Set false to skip writing the events' own graphs (default true). Only a dev control: it lets a test or a comparison
+       show that the series graph does not depend on the event graphs. */
+    eventGraphs?: boolean
   }
 ) => {
   const requestedReset = options?.reset ?? false
@@ -774,6 +1047,10 @@ export const refineTopicGraph = async (
   let texts: string[] = staleCarryForward ? [] : incoming?.texts ?? []
   // every message read for this refinement, for the provenance record
   let sourceMessages: SourceMessage[] = staleCarryForward ? [] : incoming?.sourceMessages ?? []
+  /* Set only when this run read the whole series (below): the extraction per event, from which each event's own graph
+     is written alongside the series graph, and what those graphs are assembled against. */
+  let backfillResults: ExtractionResult[] | undefined
+  let eventSources: EventSources[] | undefined
 
   /* Backfill path: no event handed us an extraction, so read the whole series. Deliberately
      the slow path — it exists for a topic whose events all predate this feature, not for the
@@ -787,11 +1064,14 @@ export const refineTopicGraph = async (
     results = [...frozen.results]
     texts = [...frozen.texts]
     sourceMessages = [...frozen.sourceMessages]
+    backfillResults = [...frozen.results]
+    eventSources = frozen.eventSources
   } else if (reset || results.length === 0) {
     /* Walked in order, carrying the vocabulary forward: each conversation is offered what the
        earlier ones established, so a backfill builds the same crossings the incremental path
        would have built had the feature existed at the time. */
     const accumulated: string[] = []
+    eventSources = []
     for (const conversation of conversations) {
       try {
         await options?.onConversation?.()
@@ -800,6 +1080,7 @@ export const refineTopicGraph = async (
       }
       const sources = await loadSources(conversation, knownIdentities)
       if (sources.texts.length === 0) continue
+      eventSources.push(toEventSources(conversation._id.toString(), sources))
       texts = [...texts, ...sources.texts]
       sourceMessages = [...sourceMessages, ...sources.messages]
       /* Guarantees each conversation's poll questions become origin prompts even where the
@@ -850,6 +1131,7 @@ export const refineTopicGraph = async (
         }
       }
     }
+    backfillResults = [...results]
   }
 
   /* The graph so far becomes just another extraction to merge, so one code path merges two
@@ -878,7 +1160,7 @@ export const refineTopicGraph = async (
       labels.filter((label) => !folded.has(aliasedKey(label))),
       topicId
     ))
-  if (reset && !frozen) options?.onExtraction?.({ version: 1, results, texts, sourceMessages, aliases })
+  if (reset && !frozen) options?.onExtraction?.({ version: 1, results, texts, sourceMessages, aliases, eventSources })
 
   /*
    * Reconsider what the series already believed, now that this event has introduced concepts
@@ -948,7 +1230,9 @@ export const refineTopicGraph = async (
       report,
       { sourceTexts: texts, knownIdentities },
       topicId,
-      sessionLabels
+      sessionLabels,
+      /* An ordinary refinement keeps what the previous version showed stable; a reset has no such memory. */
+      prior ? new Set(priorPayload?.concepts.map((c) => c.id)) : undefined
     ))
   }
 
@@ -960,7 +1244,15 @@ export const refineTopicGraph = async (
     /* Only conversations still in this topic are resolved to a title and date. One that has
        been moved elsewhere (possibly to a private topic) or removed is deliberately not looked
        up: it keeps its id and place in the order, minus title and date. */
-    const sessions = buildSessions(sessionIds, conversations as unknown as SessionConversation[])
+    /* Each event's own graph is written first (when this run read the series) so the sessions can link to it. A failure
+       to write one costs only that link. */
+    if (backfillResults && options?.eventGraphs !== false) {
+      await writeEventGraphs(llm, backfillResults, conversations, knownIdentities, eventSources, caller, !reset)
+    }
+    const eventGraphs = await eventGraphIds(topicId, sessionIds)
+    const sessions = buildSessions(sessionIds, conversations as unknown as SessionConversation[]).map((session) =>
+      eventGraphs.has(session.conversationId) ? { ...session, artifactId: eventGraphs.get(session.conversationId) } : session
+    )
 
     /* A title is free text someone typed, so it gets the same identity screen as the rest of
        the prose: the exact-match check against every known name, then the model screen. A
@@ -978,12 +1270,8 @@ export const refineTopicGraph = async (
     }
   }
 
-  const forcedNote = report.forcedFolds > 0 ? ` (${report.forcedFolds} grouped automatically)` : ''
-  const foldNote =
-    report.foldedConcepts > 0
-      ? ` — folded ${report.foldedConcepts} concept${report.foldedConcepts === 1 ? '' : 's'}${forcedNote} into ` +
-        `related ones to stay within ${CONCEPT_CAP}; each is still listed under the concept it was folded into`
-      : ''
+  /* Reader-facing wording: readers of the series are never shown the word "folded". */
+  const foldNote = groupedNote(report)
   const conversationCount = `${conversations.length} conversation${conversations.length === 1 ? '' : 's'}`
   let noteBody: string
   if (reset) {

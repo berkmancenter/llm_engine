@@ -144,10 +144,12 @@ describe('refineTopicGraph, folding a graph that has outgrown CONCEPT_CAP', () =
     // Fewer concepts survived than went in: assembly produced CONCEPT_CAP + 1, the fold above
     // removes one.
     expect(result.version.payload.concepts).toHaveLength(CONCEPT_CAP)
-    expect(result.version.note).toMatch(/folded/i)
+    expect(result.version.note).toMatch(/grouped 1 concept into related themes to stay within 24/)
+    // readers never see the word "folded"
+    expect(result.version.note).not.toMatch(/fold/i)
     // The folded concept is still in this version, under its survivor — the note should say so
     // rather than reading as if it were gone.
-    expect(result.version.note).toMatch(/listed under the concept it was folded into/i)
+    expect(result.version.note).toMatch(/listed under the theme it was grouped into/)
     expect(result.version.payload.foldedConcepts).toEqual([
       expect.objectContaining({
         label: 'Leaf 1',

@@ -195,13 +195,20 @@ describe('deterministicPlan', () => {
 describe('foldToCap', () => {
   it('finishes in a second round when the first under-folds', async () => {
     const payload = hubGraph(CONCEPT_CAP + 6) // CONCEPT_CAP + 7 concepts
-    mockGetChatPromptResponse
-      .mockResolvedValueOnce({ folds: [{ into: 'Leaf 1', fold: ['Leaf 2', 'Leaf 3'] }] })
-      .mockResolvedValueOnce({ folds: [{ into: 'Leaf 4', fold: ['Leaf 5', 'Leaf 6', 'Leaf 7', 'Leaf 8', 'Leaf 9'] }] })
+    const answers = [
+      { folds: [{ into: 'Leaf 1', fold: ['Leaf 2', 'Leaf 3'] }] },
+      { folds: [{ into: 'Leaf 4', fold: ['Leaf 5', 'Leaf 6', 'Leaf 7', 'Leaf 8', 'Leaf 9'] }] }
+    ]
+    // Only the any-grouping rounds are answered; the per-session and bridging asks decline.
+    mockGetChatPromptResponse.mockImplementation(async (...args) =>
+      String(args[1]).includes('Any concepts may be grouped') ? answers.shift() ?? { folds: [] } : { folds: [] }
+    )
 
     const { payload: folded, report } = await foldToCap({}, payload, emptyAssemblyReport(), safety, 'topic1')
 
-    expect(consolidationCalls()).toBe(2)
+    expect(
+      mockGetChatPromptResponse.mock.calls.filter((c) => String(c[1]).includes('Any concepts may be grouped'))
+    ).toHaveLength(2)
     expect(folded.concepts.length).toBeLessThanOrEqual(CONCEPT_CAP)
     expect(report.foldedConcepts).toBe(7)
     expect(report.forcedFolds).toBe(0)
@@ -342,10 +349,10 @@ describe('session balance', () => {
   })
 
   it('still applies a dominated group (a log and a count, not a gate) and keeps the opposed-positions veto in the prompt', async () => {
-    const hub = hubGraph(CONCEPT_CAP + 2)
+    const hub = hubGraph(CONCEPT_CAP + 14)
     let given = false
     mockGetChatPromptResponse.mockImplementation(async (...args) => {
-      if (!given && !args[1].includes('come from more than one session') && args[3].concepts.includes('"Leaf 10"')) {
+      if (!given && !args[1].includes('come from several sessions') && args[3].concepts.includes('"Leaf 10"')) {
         given = true
         return { folds: [{ into: 'Leaf 1', fold: ['Leaf 4', 'Leaf 7', 'Leaf 10'] }] }
       }
@@ -404,7 +411,7 @@ describe('soft member limit', () => {
     const payload = hubGraph(CONCEPT_CAP + 6)
     let given = false
     mockGetChatPromptResponse.mockImplementation(async (...args) => {
-      const staged = /came up in one session|come from more than one session/.test(String(args[1]))
+      const staged = /came up in one session|come from several sessions/.test(String(args[1]))
       if (given || staged) return { folds: [] }
       given = true
       return { folds: [{ into: 'Leaf 1', fold: Array.from({ length: 7 }, (_, i) => `Leaf ${i + 2}`) }] }
@@ -439,7 +446,7 @@ describe('staged fold: within each session, then across them', () => {
     ).payload
   }
   const isSessionCall = (args: unknown[]) => String(args[1]).includes('came up in one session')
-  const isBridgeCall = (args: unknown[]) => String(args[1]).includes('come from more than one session')
+  const isBridgeCall = (args: unknown[]) => String(args[1]).includes('come from several sessions')
   const listed = (args: unknown[]) =>
     [...String((args[3] as { concepts: string }).concepts).matchAll(/- "([^"]+)"/g)].map((m) => m[1])
   const mustRemove = (args: unknown[]) => Number((args[3] as { mustRemove: string }).mustRemove)

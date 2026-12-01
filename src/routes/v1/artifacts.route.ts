@@ -424,7 +424,12 @@ router
  *           example: '6750a665664156091cdf5a31'
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'
@@ -526,7 +531,12 @@ router
  *           example: '6750a665664156091cdf5a31'
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'
@@ -608,7 +618,12 @@ router
  *           example: 2
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'

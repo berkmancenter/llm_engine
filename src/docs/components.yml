@@ -1959,6 +1959,13 @@ components:
           description: >-
             Start of the event (its scheduled time when it never started). Omitted when
             unknown.
+        artifactId:
+          type: string
+          description: >-
+            Id of this event's own concept graph artifact (conversation scope), which a reader
+            of the series may fetch with the series' `artifactPasscode`. Omitted when the event
+            has no graph of its own (too little content, or nothing survived assembly) and on
+            series versions written before event graphs were linked.
 
     GraphConcept:
       type: object
@@ -1990,8 +1997,8 @@ components:
           items:
             type: string
           description: >-
-            Labels of concepts folded into this one because the series graph outgrew its size
-            cap. Distinct from an ordinary cross-session merge, which leaves no trace here since
+            Labels of concepts folded into this one because the series or event graph outgrew its
+            size cap. Distinct from an ordinary cross-session merge, which leaves no trace here since
             the two labels really named the same idea — a folded concept was a genuinely
             distinct idea, consolidated for space, so its label is kept so a reader can still
             find it. On a version that has `foldedConcepts`, this lists the label of every
@@ -2100,8 +2107,8 @@ components:
         about layout is stored — position, size and colour are all derived by the client
         from the graph itself. Ids are unique across all three arrays, every id in
         `contributions[].concepts` names a concept in this payload, and every `origin`
-        names an origin prompt in it. A series (topic) graph holds at most 24 concepts; that
-        limit is the series refinement's, not the schema's.
+        names an origin prompt in it. A series (topic) graph and an event's own graph each hold
+        at most 24 concepts; that limit is the generator's, not the schema's.
       properties:
         concepts:
           type: array
@@ -2126,8 +2133,8 @@ components:
         foldedConcepts:
           type: array
           description: >-
-            Concepts folded into others to keep a series graph within its size cap, one record
-            each. Omitted when nothing has been folded, and on versions written before folds
+            Concepts folded into others to keep a series graph or an event graph within its size
+            cap (24), one record each. Omitted when nothing has been folded, and on versions written before folds
             were recorded. Not drawn: each record names the surface concept it was folded into.
           items:
             $ref: '#/components/schemas/GraphFoldedConcept'
@@ -2135,7 +2142,7 @@ components:
     GraphFoldedConcept:
       type: object
       description: >-
-        A concept folded into another because the series graph outgrew its size cap. Carries
+        A concept folded into another because the series or event graph outgrew its size cap. Carries
         no provenance, so no message id or pseudonym, and no new text: its label and gloss are
         the ones the concept had before it was folded. Ids are unique across every node array
         in the payload, and no label is both a concept's and a folded concept's.

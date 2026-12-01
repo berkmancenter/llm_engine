@@ -132,6 +132,8 @@ export interface AssemblyReport {
      back to exactly what was needed. */
   overshootRejections: number
   overshootTrims: number
+  /* Earlier survivors folded away to make room for concepts a newly added event brought (consolidate.ts' displacement rule). */
+  displacedConcepts: number
 }
 
 export const emptyAssemblyReport = (): AssemblyReport => ({
@@ -156,7 +158,8 @@ export const emptyAssemblyReport = (): AssemblyReport => ({
   bridgeGroups: 0,
   tightenFolds: 0,
   overshootRejections: 0,
-  overshootTrims: 0
+  overshootTrims: 0,
+  displacedConcepts: 0
 })
 
 /* Field-by-field sum, for a payload that has been through more than one assembly pass. */

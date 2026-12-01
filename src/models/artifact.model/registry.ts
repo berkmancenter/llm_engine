@@ -64,8 +64,8 @@ const CONCEPT = Joi.object().keys({
 
 /* A concept folded into a surface one for space — see GraphFoldedConcept. No provenance key,
    so a record cannot carry a messageId or pseudonym: Joi rejects the unknown key. No size limit
-   either: CONCEPT_CAP is the series refinement's own rule, not something every graph (a
-   hand-written one, a single conversation's) has to meet. */
+   either: CONCEPT_CAP is the generators' rule (the series and each event's own graph are folded
+   to it), not something every graph (a hand-written one) has to meet. */
 const FOLDED_CONCEPT = Joi.object().keys({
   id: Joi.string().required(),
   label: Joi.string().required(),
@@ -82,7 +82,9 @@ const SESSION = Joi.object().keys({
   conversationId: Joi.string().required(),
   order: Joi.number().integer().min(1).required(),
   title: Joi.string(),
-  date: Joi.string().isoDate()
+  date: Joi.string().isoDate(),
+  /* The event's own concept graph artifact (conversation scope), when it has one. A reader of the series may open it. */
+  artifactId: Joi.string()
 })
 
 /* A relationship, reified as a node so it can join more than the two concepts an edge

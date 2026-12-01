@@ -30,7 +30,7 @@ A concept graph payload has three node arrays:
 - `contributions`: relationships between concepts, stored as nodes rather than edges so one contribution can join three or more concepts. Each has a `kind` (the short label a client renders) and an optional `statement` (the sentence behind it).
 - `originPrompts`: the questions or prompts a concept or contribution came out of.
 
-A series (topic) graph can also carry two optional fields: `sessions`, the conversations behind it, and `foldedConcepts`, the concepts folded away to keep it within its size cap (see "Folding to the size cap" below). Neither is drawn as a node.
+A series (topic) graph can also carry `sessions`, the conversations behind it (each may carry `artifactId`, the id of that event's own concept graph, see "Event graphs and the series passcode"). A series graph and an event graph can both carry `foldedConcepts`, the concepts folded away to keep the graph within its size cap (see "Folding to the size cap" below). Neither field is drawn as a node.
 
 Ids must be unique across all the arrays, folded concepts included, and every reference (a contribution's `concepts`, a node's `origin`, a folded concept's `foldedInto` and `contributions`) must resolve. No label may be both a concept's and a folded concept's. The registry enforces all of this, because the payload is stored as a Mixed field and nothing else would.
 
@@ -50,7 +50,26 @@ Each topic and each conversation has its own artifact passcode. The server mints
 
 A missing passcode, a wrong passcode, and an unknown artifact id all return the same 403 with the same message. A client therefore cannot tell whether an artifact exists, only that it may not read it, and should say "this needs a passcode" rather than "not found".
 
-A topic listing returns the topic-scoped artifacts to a passcode holder. Only the topic owner and administrators also see the artifacts of the topic's individual conversations in that list, because the topic passcode does not open a conversation artifact and the list must not return what the single read would refuse.
+A topic listing returns the topic-scoped artifacts to a passcode holder. Only the topic owner and administrators also see the artifacts of the topic's individual conversations in that list, so a list never returns more than the single read would.
+
+#### Event graphs and the series passcode
+
+One deliberate exception lets a series viewer open the graphs of the series' own events. A requester who may read a topic's artifacts (its owner, an administrator, or anyone presenting the topic's `artifactPasscode`) may also read, **by artifact id**, an artifact that meets all of these:
+
+- it is a `ConceptGraphArtifact` (never a document or any other type),
+- it is conversation-scoped, and
+- its conversation is in that same topic right now.
+
+The series graph's `sessions[].artifactId` is how a client finds these ids, and it presents the same topic passcode: `GET /artifacts/{artifactId}?artifactPasscode=<topic passcode>`, and likewise `/versions` and `/versions/{n}`. Nothing else widens:
+
+- A conversation's own passcode still opens everything in that conversation, as before; the topic passcode does not open its documents, or any other artifact type.
+- A conversation that has left the topic is read with its new topic's key, not the old one.
+- Listings are unchanged: `GET /artifacts?conversationId=` still needs that conversation's passcode, and a topic listing still returns only topic-scoped artifacts to a passcode holder.
+- Writes never take a passcode.
+- A missing or wrong passcode, an unknown id, and an artifact outside the rule return the same 403 as always.
+- An event graph is built from readable (non-hidden) messages only, as before, and a re-run of the series after the hidden set changes rebuilds it.
+
+Because the topic key reaches a wider audience than one event's key, an event graph read **only** through the topic key has `provenance.messageId` and `provenance.pseudonym` removed from every node (the series graph never carries them either). The event's own passcode, the owner and administrators still receive the stored payload. Version history is covered by the same rule: an earlier version of an event graph is as readable through the topic key as the current one, and is redacted the same way.
 
 ### Writing an artifact
 
@@ -106,15 +125,25 @@ The steps for one conversation, run inside that job:
 2. Split the record into chunks of roughly 24,000 characters and ask the model named by `CORE_LLM_PLATFORM` and `CORE_LLM_MODEL` to extract concepts, contributions, and origin prompts from each. The event is offered the concept labels its series has already established, so a later event can link to a concept an earlier one raised. One failed chunk is logged and skipped; the graph is a summary, so a partial one still gets written.
 3. Assemble the chunks into one graph, merging duplicate concepts and resolving each cited message tag to a real `messageId`.
 4. Apply the Chatham House checks. `quoteSafety.ts` does the exact half: any verbatim span must be in quotation marks, a quoted span may carry no identifying detail, and no statement may name a pseudonym, presenter, moderator, or reserved real name the topic knows. `nameScreen.ts` does the judgment half with one batched model call over the surviving text, catching names and affiliations the system never recorded. The screen fails closed: if it errors, every candidate in the batch is dropped.
-5. Write the result. If the conversation already has a concept graph, the new payload becomes its next version. Otherwise an artifact is created with version 1.
+5. If the graph has more than `CONCEPT_CAP` concepts, fold it down to the cap ("Folding to the size cap", below), after the checks above. Then write the result. If the conversation already has a concept graph, the new payload becomes its next version. Otherwise an artifact is created with version 1.
 
 Re-running is safe and is the intended way to redo an extraction. Both versions stay readable and comparable.
 
 After a conversation's graph is written, the same extraction is folded into the topic's graph. The topic graph is refined rather than rebuilt: the existing payload is read back, merged with the new concepts and contributions, aliases between the two vocabularies are resolved, and the result is saved as the topic artifact's next version. Each event therefore leaves one version behind, and the version history of a series graph records how the series' understanding developed. When `POST /v1/artifacts/generate` is called with a `topicId` and no event has handed over an extraction, the service reads every conversation in the topic in order, carrying the vocabulary forward. That is the slow path and exists for backfilling.
 
+#### Event graphs alongside the series graph
+
+The series view is capped, and so is each event's own graph: an event graph is folded down to the same `CONCEPT_CAP` (24) with the same machinery as the series (see "Folding to the size cap"), and what was grouped stays readable in that event graph's own `foldedConcepts`. A series generate or reset (`POST /artifacts/generate` with a `topicId`, or the hidden-message rebuild) reads every conversation and already holds each event's extraction, so it writes each event's graph from it as well: the same assembly, identity screen, fold and quote checks as the event's own run, no further extraction call, and one more identity-screen call per event (plus grouping calls for an event over the cap). The result is appended as a new version of that conversation's concept graph artifact (created when it has none), so history is kept and the artifact id stays stable. An event with too little content (under 400 characters) or nothing that survives assembly keeps no artifact, as when it ends. A failure writing one event's graph is logged and costs only that event its link.
+
+The series' `sessions[].artifactId` is looked up from the database whenever a series version is written, so it is carried forward by every refinement and appears for events whose graph exists; it is absent on versions written before this and for events with no graph. The normal flow (an event ends) is unchanged: it writes the event's graph and refines the series from the same extraction. The series is never derived from the folded event graph: it folds from the event's extraction before the event's own fold, so its result does not depend on how the event graph was grouped.
+
+A series is not expected to exceed about 15 events, and nothing is built for more: the event graphs are written one after another, with no paging or batching.
+
+The dev frozen-extraction file (`scripts/conceptGraphFrozen.ts`) optionally carries `eventSources`, what each event's graph is assembled against. A file without it, such as one captured earlier, regenerates its event graphs by reading those sources from the database again, with no model call.
+
 #### Folding to the size cap
 
-A series graph holds at most `CONCEPT_CAP` (24, in `topicGraph.ts`) concepts in every version it writes. This is a hard limit. When a refinement assembles more than that, `foldToCap` in `consolidate.ts` folds concepts into related ones until it fits:
+A series graph, and each event's own graph, holds at most `CONCEPT_CAP` (24, in `topicGraph.ts`) concepts in every version it writes. This is a hard limit. When a refinement assembles more than that, `foldToCap` in `consolidate.ts` folds concepts into related ones until it fits:
 
 1. Up to `MAX_FOLD_ROUNDS` (3) times, the model is shown every concept, with its gloss, how connected it is and how many sessions it came up in, and told how many it must fold away. It may group any concepts together. Its answer is checked: labels it invented or paraphrased are dropped, and a concept can belong to one group only and cannot be both folded and a survivor. A round that proposes nothing usable moves on to the next.
 2. If the model call fails, or the graph is still over the cap after the last round, a fixed rule makes the remaining folds: the least connected concepts are folded, each into the remaining concept it shares the most neighbours and words with. These folds are marked `forced`.
@@ -126,7 +155,13 @@ A contribution whose concepts a fold collapses onto one concept, or that becomes
 
 Folds are sticky. Each refinement re-applies every fold the current version holds, from its `foldedConcepts` records (or, for a version written before those existed, from `foldedFrom`). A later event that extracts a folded concept again lands on its survivor, and that label is kept out of alias resolution. `reset` is the only way to undo a fold: it ignores the current version and recomputes every fold from the raw transcripts.
 
-The version note says how many concepts were folded, and how many of those the fallback made.
+**Event graphs.** An event graph is folded by the same `foldToCap`, in `buildEventGraph` and in the same order as the series: assemble, identity screen, then fold (the fold writes no text, so nothing is screened again). An event is a single session, so the per-session and bridging stages are skipped and the grouping rounds use a single-session prompt; they ask for exactly the number to remove, with the same overshoot reject/trim, soft limit of 5 members per survivor, opposed-positions veto, deterministic fallback and `forced` marking. An event at or under the cap is not folded, makes no model call and is unchanged; one slightly over asks for exactly the excess. Its version note reads like the series': "Generated from N messages in the event record, ... grouped M concepts (K grouped automatically) into related themes to stay within 24; each is still listed under the theme it was grouped into", and has no such part when nothing was grouped.
+
+Event folds are sticky on an ordinary re-run, as the series' are, with these semantics: an event's re-run (its own run again, or a series backfill that is not a reset) re-reads the event, so the new extraction is the content, and the previous version's `foldedConcepts` records only decide how it is grouped (a label folded before is folded into the same survivor again, no model call is needed for it). Concepts and contributions of the previous version are not merged in. A `reset` of the series, and a rebuild after the hidden set changed (the previous version could carry what was hidden since), start from scratch: the event is re-extracted and refolded with no memory, written as a new version, and the earlier versions stay in the history. The series is unaffected either way.
+
+The version note says how many concepts were grouped, and how many of those the fallback made. It is shown to readers of the series, so it says "grouped" and "theme" where this page and the code say "folded" and "concept".
+
+The per-session floor in stage 1 is 3 concepts, but with many events 3 each can exceed what the cap leaves (15 events x 3 = 45 against at most 36 slots, 1.5 x the cap), so it degrades to `floor(slots / events)` (2 at 15 events). The budgets never sum to more than the slots; later stages bring the graph down to the cap.
 
 ### REST endpoints
 

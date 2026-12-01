@@ -36,8 +36,10 @@ const CONSOLIDATE_SCHEMA = z.object({
 })
 
 const PROMPT_HEAD = `
-You are trimming an overgrown concept map, built across many sessions of one discussion
-series, back down to a size a reader can actually take in.
+You are trimming an overgrown concept map, built across a series of discussion sessions, back
+down to a size a reader can actually take in. There may be any number of sessions, and they can
+differ a great deal in topic, format and register: one may be a formal panel, another a loose
+conversation, another a workshop on something else entirely.
 
 You are given concepts from the map, each with its own short gloss, how many relationships
 connect it to the rest of the map, and which sessions it came up in, and told exactly how many
@@ -47,6 +49,13 @@ Group concepts that belong together at a coarser grain. In each group, name the 
 most central member, the one a reader would look under to find the others) and list the
 concepts to fold into it. Prefer folding a narrower case, a specific instance, or a restatement
 into the broader idea it belongs to.
+
+Group by meaning, never by wording. The same idea is often put in very different words from one
+session to the next, so look past vocabulary, register and shared keywords to what each concept
+actually claims. Conversely, two concepts that share words or a topic are not the same theme: if
+sessions treat one subject from opposed or clearly different stances or angles, keep each
+framing as its own concept so a reader can still find every session's view. Fold concepts from
+different sessions together only when they make the same point.
 
 A folded concept is not lost: its label, its description and the sessions it came up in are
 kept under the survivor, which keeps its own label and meaning unchanged.
@@ -58,25 +67,52 @@ const PROMPT_MODES = {
 All of these concepts came up in one session. Fold this session's concepts down to a tighter
 list of its own themes: fold restatements and narrow cases into the broader idea of the same
 session. Keep every distinct theme of the session represented by a survivor of its own, and do
-not let a broad concept swallow a different theme. Never look for connections to other
+not let a broad concept swallow a different theme. A session with distinctive material should
+keep it: fold only what truly restates something else. Never look for connections to other
 sessions; they are handled later.
 `.trim(),
   /* Across events: the model sees the combined survivors and must bring the events together. */
   bridge: `
-The concepts come from more than one session. Your job is to join the sessions: find groups in
-which at least one concept comes from one session and at least one comes from another, because
-they are the same theme, or a case of it, discussed in each. Every group you propose must span
-at least two sessions; groups made of one session's concepts alone are discarded. Prefer a
-survivor that already appears in several sessions, and never fold away a concept that appears
-in several sessions into one that appears in only one. The number asked for is a ceiling, not a target: fewer
-genuine cross-session pairs than that is the normal case, so propose only the genuine ones. Never
-join ideas that do not belong together just to mix sessions, and never pile many ideas under one
-survivor: a group of cross-session pairs is better than one broad catch-all.
+The concepts come from several sessions. Your job is to find themes that came up in more than
+one: groups in which the concepts come from at least two different sessions (any combination of
+sessions: two of five, or three together) because they are the same theme, or a case of it,
+discussed in each. Every group you propose must span at least two sessions; groups made of one
+session's concepts alone are discarded. Prefer a survivor that already appears in several
+sessions, and never fold away a concept that appears in several sessions into one that appears
+in only one. The number asked for is a ceiling, not a target: fewer genuine cross-session
+matches than that is the normal case, so propose only the genuine ones. Never join ideas that do
+not belong together just to mix sessions, and never pile many ideas under one survivor: a group
+of cross-session pairs is better than one broad catch-all.
+`.trim(),
+  /* One event on its own (an event graph): there is nothing to bridge, only that event's themes to tighten. */
+  event: `
+All of these concepts came up in the same session. Fold them down to a tighter list of that
+session's own themes: fold restatements, narrow cases and specific instances into the broader
+idea of the same session that holds them. Keep every distinct theme represented by a survivor of
+its own, and do not let a broad concept swallow a different theme. Fold only what truly
+restates something else, and never two concepts that take opposed positions.
 `.trim(),
   tighten: `
 Any concepts may be grouped, including two of the least-connected ones together. Where a group
 can span more than one session, prefer that, but never join ideas that do not belong together
 just to mix sessions.
+`.trim(),
+  /* A refinement: the map is established and new sessions were just added to it. */
+  newcomer: `
+The map is established and one or more new sessions have just been added to it. Only concepts
+marked "may be folded away" (those the new sessions brought) can be folded. Fold a new concept
+into a concept it restates, or is a narrow case of, whether that is another new concept or an
+established one; the established concepts keep their labels and are only ever survivors. A new
+concept that is a theme of its own, which the established map does not already hold, stays as
+a survivor: do not fold it just to save space.
+`.trim(),
+  /* A refinement that needs room: new themes earn slots, taken from the least central established concepts. */
+  displace: `
+The map is established, and new sessions have brought themes that need room on it. Only
+concepts marked "may be folded away" (the least central established ones) can be folded. Fold
+each into the closest other established concept that can hold it as a narrower case or a
+restatement. If a concept has no genuinely related home, still pick its nearest one; never
+group the foldable concepts together unless they are really one theme.
 `.trim()
 }
 
@@ -114,6 +150,8 @@ export interface ConsolidationCandidate {
   sessionIds?: string[]
   /* How many concepts earlier folds already put under this one. */
   held?: number
+  /* Set (true or false) on every concept of a restricted ask: only those marked true may be folded away. */
+  foldable?: boolean
 }
 
 /*
@@ -157,7 +195,7 @@ export const proposeConsolidations = async (
   const describe = (c: ConsolidationCandidate) =>
     `- "${c.label}"${c.gloss ? `: ${c.gloss}` : ''} (connects to ${c.degree}; sessions ${c.sessions ?? 0}` +
     `${c.sessionLabels?.length ? `: ${c.sessionLabels.join(', ')}` : ''}` +
-    `${c.held ? `; already holds ${c.held} folded` : ''})`
+    `${c.held ? `; already holds ${c.held} folded` : ''}${c.foldable ? '; may be folded away' : ''})`
 
   let result: z.infer<typeof CONSOLIDATE_SCHEMA>
   try {
@@ -191,6 +229,9 @@ export const proposeConsolidations = async (
      concept nothing else expects. And no chains: a member belongs to one group only and is
      never also a survivor, so one round's groups apply in any order with the same result. */
   const offered = new Map(concepts.map((c) => [c.label.toLowerCase().trim(), c.label]))
+  /* A restricted ask (a refinement) names the only concepts that may be folded away. */
+  const restricted = concepts.some((c) => c.foldable !== undefined)
+  const foldable = new Set(concepts.filter((c) => c.foldable).map((c) => c.label))
   const survivors = new Set<string>()
   const members = new Set<string>()
   const dropped: string[] = []
@@ -203,7 +244,13 @@ export const proposeConsolidations = async (
     }
     for (const raw of fold.fold ?? []) {
       const member = offered.get(raw?.toLowerCase().trim() ?? '')
-      if (!member || member === into || members.has(member) || survivors.has(member)) {
+      if (
+        !member ||
+        member === into ||
+        members.has(member) ||
+        survivors.has(member) ||
+        (restricted && !foldable.has(member))
+      ) {
         if (member !== into) dropped.push(`member "${raw}"`)
         continue
       }
@@ -257,6 +304,10 @@ export const proposeConsolidations = async (
   }
   return { groups, ...(mode === 'bridge' && { nonBridging, softCapDropped }) }
 }
+
+/* The most established survivors one refinement may displace, as a share of the cap. */
+const DISPLACEMENT_SHARE = 0.25
+const maxDisplacement = () => Math.ceil(CONCEPT_CAP * DISPLACEMENT_SHARE)
 
 /* Per fold past the soft member limit, large enough to outweigh any plausible similarity. */
 const SOFT_OVER_PENALTY = 10
@@ -315,11 +366,21 @@ const tokens = (text: string) =>
  * survivors are never folded, so there are no chains and each member removes exactly one
  * concept from the surface.
  */
-export const deterministicPlan = (payload: ConceptGraphPayload, count: number): string[][] => {
+export const deterministicPlan = (payload: ConceptGraphPayload, count: number, settled?: Set<string>): string[][] => {
   if (count <= 0) return []
   const ranked = rankConcepts(payload)
-  const members = ranked.slice(0, count)
-  const targets = ranked.slice(count)
+  let members = ranked.slice(0, count)
+  if (settled?.size) {
+    /* On a refinement, the new event's concepts fold only beyond the slots they earn (the free ones plus
+       a bounded displacement, as in foldToCap), then the least central established ones. */
+    const fresh = ranked.filter((c) => !settled.has(c.id))
+    const established = ranked.filter((c) => settled.has(c.id))
+    const earned = Math.min(fresh.length, Math.max(0, CONCEPT_CAP - established.length) + maxDisplacement())
+    const chosen = [...fresh.slice(0, Math.min(count, fresh.length - earned)), ...established]
+    members = [...chosen, ...ranked.filter((c) => !chosen.includes(c))].slice(0, count)
+  }
+  const memberIds = new Set(members.map((c) => c.id))
+  const targets = ranked.filter((c) => !memberIds.has(c.id))
   if (targets.length === 0) return []
 
   const neighbours = new Map<string, Set<string>>()
@@ -423,13 +484,73 @@ type CounterKey =
   | 'tightenFolds'
   | 'overshootRejections'
   | 'overshootTrims'
+  | 'displacedConcepts'
 
 /* A proposal removing more than this many past what is needed is rejected and asked for again. */
 const OVERSHOOT_TOLERANCE = 2
-/* Stage 1 leaves this much more than the cap in total, so the bridging round has groups to make. */
-const SESSION_STAGE_HEADROOM = 1.15
-const MIN_SESSION_BUDGET = 4
+/* Stage 1 leaves this much more than the cap in total, so the bridging round has groups to make:
+   15% for two sessions, 5% more per further session (more events, more themes shared by some of
+   them), at most 50%. */
+export const stageHeadroom = (sessions: number) => Math.min(1.5, 1.15 + 0.05 * Math.max(0, sessions - 2))
+/* The fewest concepts a session keeps through stage 1, unless the cap leaves less room than that per session: with 15
+   events, 3 each would be 45 slots against at most 36 (1.5 x the cap of 24), so the floor degrades to
+   floor(slots / events), here 2. The budgets never sum to more than the slots, whatever the number of events. A series
+   is not expected to exceed ~15 events, and nothing here is built for more (no paging, no further staging). */
+const MIN_SESSION_BUDGET = 3
 const BRIDGE_ROUNDS = 2
+/* The fewest survivors a newly added event is offered when it brings that many new concepts. */
+const NEW_EVENT_FLOOR = 3
+
+/**
+ * How many survivors each session's own (single-session) concepts get through stage 1.
+ *
+ * The rule: `slots` is what is left of the cap, plus a little headroom for bridging, once the
+ * concepts several sessions share are counted. Each session is first guaranteed `floor`, then
+ * the slots left are shared in proportion to how much material it has beyond that, and a session
+ * that needs less than its share keeps everything it has and hands its surplus to the others
+ * (so a session with little unique material is never squeezed to a fixed share, and a big one
+ * cannot take more than it has). A session never gets more than it brought, so the budgets sum
+ * to at most `slots`, however many sessions there are. Rounding goes to the larger remainders,
+ * then the lower id, so the same input always gives the same budgets.
+ *
+ * @param unique Single-session concepts per session id.
+ */
+export const sessionBudgets = (unique: Map<string, number>, slots: number, floor: number): Map<string, number> => {
+  const budgets = new Map<string, number>()
+  const need = (id: string) => unique.get(id) ?? 0
+  let pool = Math.max(0, slots)
+  let active = [...unique.keys()].sort()
+  for (const id of active.filter((i) => need(i) <= 0)) budgets.set(id, 0)
+  active = active.filter((id) => need(id) > 0)
+  const split = (ids: string[]) => {
+    const f = Math.min(floor, Math.floor(pool / ids.length))
+    const spare = pool - f * ids.length
+    const demand = ids.reduce((n, id) => n + Math.max(0, need(id) - f), 0)
+    return { f, spare, demand, share: (id: string) => (demand > 0 ? (spare * Math.max(0, need(id) - f)) / demand : 0) }
+  }
+  while (active.length > 0) {
+    const { f, share } = split(active)
+    const fitting = active.filter((id) => f + share(id) >= need(id))
+    if (fitting.length === 0) break
+    for (const id of fitting) {
+      budgets.set(id, need(id))
+      pool -= need(id)
+    }
+    active = active.filter((id) => !fitting.includes(id))
+  }
+  if (active.length > 0) {
+    const { f, spare, share } = split(active)
+    const whole = active.map((id) => ({ id, base: Math.floor(share(id)), rest: share(id) - Math.floor(share(id)) }))
+    let leftover = spare - whole.reduce((n, w) => n + w.base, 0)
+    const byRest = [...whole].sort((a, b) => b.rest - a.rest || a.id.localeCompare(b.id))
+    for (const w of byRest) {
+      const extra = leftover > 0 && w.rest > 0 ? 1 : 0
+      leftover -= extra
+      budgets.set(w.id, Math.min(need(w.id), f + w.base + extra))
+    }
+  }
+  return budgets
+}
 
 /* Labels of the groups that join sessions, for the trim: a bridge is the last thing to give up. */
 const bridgingOf = (concepts: ConsolidationCandidate[] | { label: string; conversationIds?: string[] }[]) => {
@@ -477,10 +598,27 @@ const applyFolds = (
 }
 
 /**
- * Folds the payload until it holds at most CONCEPT_CAP concepts.
+ * Folds the payload until it holds at most CONCEPT_CAP concepts, whatever the number of events.
  *
- * Up to MAX_FOLD_ROUNDS model rounds, each offered the whole map and told how many concepts it
- * must remove; a round that proposes nothing usable just moves on to the next. A model error
+ * Two shapes of run. A build or reset (no `settled`) works in stages: (1) each session's own
+ * single-session concepts are folded down to its budget (sessionBudgets: proportional to its
+ * unique material, never squeezing a session that has little, with a floor), (2) bridging rounds
+ * look for themes shared by any two or more sessions (any subset, groups may span several), never
+ * folding a multi-session concept into a single-session survivor, (3) any grouping, (4) the
+ * deterministic fallback.
+ *
+ * A refinement (`settled` = ids of the concepts the previous version showed) must not churn what
+ * readers already know, so: established concepts are never folded away by the bridge or
+ * new-concept steps; (1) the new concepts bridge into established survivors where they restate
+ * one, (2) the rest fold among themselves down to the survivors they earn, which is at least the
+ * free slots and otherwise their proportional share of the cap (floor NEW_EVENT_FLOOR), at most
+ * the free slots plus maxDisplacement(), (3) those survivors that exceed the free slots displace
+ * the least central established concepts (rankConcepts order, drawn from a pool of twice the number
+ * needed), which fold into the established concept that fits them best (a displaced concept's own
+ * folded members move with it). Anything still over is folded by the tighten rounds and the
+ * fallback, restricted the same way.
+ *
+ * Up to MAX_FOLD_ROUNDS tighten rounds, each told how many concepts it must remove; a model error
  * skips straight to the fallback rather than spending the remaining rounds on a model that is
  * down. Whatever is still over the cap after that is folded by deterministicPlan, which always
  * reaches it, and those folds are marked `forced` on their records.
@@ -498,12 +636,17 @@ export const foldToCap = async (
   safety: StatementCheckInput,
   topicId?: string,
   /* conversation id -> short label, so the model can be told which event each concept is from. */
-  sessionLabels?: Map<string, string>
+  sessionLabels?: Map<string, string>,
+  /* Ids of the concepts the previous version of this graph showed; set only on a refinement. */
+  settled?: Set<string>,
+  /* 'event' for one event's own graph: a single session, so the per-session and bridging stages have nothing to do and
+     the grouping rounds use the single-session prompt. 'series' (the default) is every other graph. */
+  scope: 'series' | 'event' = 'series'
 ): Promise<Folding> => {
   let current: Folding = { payload, report }
   let modelDown = false
 
-  const offer = (concepts: (GraphConcept & { degree: number })[], heldBy: Map<string, number>) =>
+  const offer = (concepts: (GraphConcept & { degree: number })[], heldBy: Map<string, number>, foldable?: Set<string>) =>
     concepts.map((c) => ({
       label: c.label,
       gloss: c.gloss,
@@ -511,7 +654,8 @@ export const foldToCap = async (
       sessions: c.conversationIds?.length ?? 0,
       held: heldBy.get(c.id) ?? 0,
       sessionIds: c.conversationIds ?? [],
-      sessionLabels: (c.conversationIds ?? []).map((id) => sessionLabels?.get(id)).filter((l): l is string => !!l)
+      sessionLabels: (c.conversationIds ?? []).map((id) => sessionLabels?.get(id)).filter((l): l is string => !!l),
+      ...(foldable && { foldable: foldable.has(c.id) })
     }))
 
   const bump = (counters: Partial<Record<CounterKey, number>>) => {
@@ -523,13 +667,15 @@ export const foldToCap = async (
   /* One stage's ask: the model is told the exact number to remove. A proposal that removes more
      than OVERSHOOT_TOLERANCE too many is rejected and asked for once more; whatever still
      overshoots after that, or by a little, is trimmed back to exactly the number needed, so a
-     stage never lands below its target. A shortfall is simply left for the next stage. */
+     stage never lands below its target. A shortfall is simply left for the next stage. With
+     `foldable`, only those concepts (by id) may be folded away. */
   const ask = async (
     mode: FoldMode,
     concepts: (GraphConcept & { degree: number })[],
-    mustRemove: number
+    mustRemove: number,
+    foldable?: Set<string>
   ): Promise<string[][]> => {
-    const offered = offer(concepts, foldedCounts(current.payload))
+    const offered = offer(concepts, foldedCounts(current.payload), foldable)
     let feedback: string | undefined
     let groups: string[][] = []
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -568,79 +714,147 @@ export const foldToCap = async (
     return before - current.payload.concepts.length
   }
 
+  const size = () => current.payload.concepts.length
+  const over = () => size() - CONCEPT_CAP
   const sessionIds = [...new Set(current.payload.concepts.flatMap((c) => c.conversationIds ?? []))]
+  /* A refinement only when something established is still on the map and something new joined it. */
+  const established = new Set(current.payload.concepts.filter((c) => settled?.has(c.id)).map((c) => c.id))
+  const refinement = established.size > 0 && established.size < size()
+  const isFresh = (c: GraphConcept) => !established.has(c.id)
+  const ranked = () => rankConcepts(current.payload)
 
-  /* Stage 1: each session on its own, down to its share of the cap plus room for the bridging
-     round. Only a session's own single-session concepts are offered, so this stage cannot group
-     across sessions, and it never goes below the cap. */
-  if (sessionIds.length > 1 && current.payload.concepts.length > CONCEPT_CAP) {
-    const counts = new Map(
-      sessionIds.map((id) => [id, current.payload.concepts.filter((c) => c.conversationIds?.includes(id)).length])
-    )
-    const total = [...counts.values()].reduce((a, b) => a + b, 0)
-    const target = Math.ceil(CONCEPT_CAP * SESSION_STAGE_HEADROOM)
+  if (refinement && over() > 0) {
+    /* (1) New concepts that restate an established theme, or one another across the new sessions, bridge. */
+    const fresh = () =>
+      new Set(
+        ranked()
+          .filter(isFresh)
+          .map((c) => c.id)
+      )
+    if (!modelDown && fresh().size > 0) {
+      const groups = await ask('bridge', ranked(), Math.min(over(), fresh().size), fresh())
+      if (groups.length > 0) {
+        const folded = apply(groups, 'bridgeStageFolds')
+        bump({ bridgeGroups: groups.length })
+        logger.info(
+          `conceptGraph: topic ${topicId} refinement bridged ${folded} new concept(s) into ${groups.length} group(s), ` +
+            `now ${size()}/${CONCEPT_CAP}`
+        )
+      }
+    }
+    /* (2) The new concepts that remain fold among themselves down to what they earn. */
+    const freshCount = fresh().size
+    const free = Math.max(0, CONCEPT_CAP - established.size)
+    if (!modelDown && over() > 0 && freshCount > 0) {
+      const share = Math.ceil((CONCEPT_CAP * freshCount) / (freshCount + established.size))
+      const earned = Math.min(
+        freshCount,
+        Math.max(free, Math.min(Math.max(NEW_EVENT_FLOOR, share), free + maxDisplacement()))
+      )
+      const need = Math.min(freshCount - earned, over())
+      if (need > 0) {
+        const groups = await ask('newcomer', ranked(), need, fresh())
+        if (groups.length > 0) {
+          const folded = apply(groups, 'tightenFolds')
+          logger.info(
+            `conceptGraph: topic ${topicId} refinement folded ${folded} new concept(s) among themselves, now ${size()}/${CONCEPT_CAP}`
+          )
+        }
+      }
+    }
+    /* (3) New survivors beyond the free slots displace the least central established concepts. */
+    if (!modelDown && over() > 0) {
+      const need = Math.min(over(), maxDisplacement())
+      const kept = ranked().filter((c) => established.has(c.id))
+      const pool = new Set(kept.slice(0, Math.min(kept.length - 1, 2 * need)).map((c) => c.id))
+      const groups = await ask('displace', kept, need, pool)
+      if (groups.length > 0) {
+        const folded = apply(groups, 'tightenFolds')
+        bump({ displacedConcepts: folded })
+        logger.info(
+          `conceptGraph: topic ${topicId} refinement displaced ${folded} established concept(s) to make room, ` +
+            `now ${size()}/${CONCEPT_CAP}`
+        )
+      }
+    }
+  } else if (sessionIds.length > 1 && over() > 0) {
+    /* Stage 1: each session on its own, down to its budget. Only a session's own single-session
+       concepts are offered, so this stage cannot group across sessions, and it never goes below
+       the cap. Concepts several sessions share are no session's to fold here: they use slots first. */
+    const soloOf = (id: string) => ranked().filter((c) => c.conversationIds?.length === 1 && c.conversationIds[0] === id)
+    const unique = new Map(sessionIds.map((id) => [id, soloOf(id).length]))
+    const soloTotal = [...unique.values()].reduce((a, b) => a + b, 0)
+    const slots = Math.ceil(CONCEPT_CAP * stageHeadroom(sessionIds.length)) - (size() - soloTotal)
+    const floor = Math.min(MIN_SESSION_BUDGET, Math.floor(Math.max(0, slots) / sessionIds.length))
+    const budgets = sessionBudgets(unique, slots, floor)
     for (const id of sessionIds) {
       if (modelDown) break
-      const budget = Math.max(MIN_SESSION_BUDGET, Math.ceil((target * (counts.get(id) ?? 0)) / total))
-      const inSession = current.payload.concepts.filter((c) => c.conversationIds?.includes(id)).length
-      const solo = rankConcepts(current.payload).filter(
-        (c) => c.conversationIds?.length === 1 && c.conversationIds[0] === id
-      )
-      const need = Math.min(inSession - budget, solo.length - 1, current.payload.concepts.length - CONCEPT_CAP)
+      const solo = soloOf(id)
+      const budget = budgets.get(id) ?? solo.length
+      const need = Math.min(solo.length - budget, solo.length - 1, over())
       if (need <= 0) continue
       const groups = await ask('session', solo, need)
       if (groups.length > 0) {
         const folded = apply(groups, 'sessionStageFolds')
         logger.info(
           `conceptGraph: topic ${topicId} session stage folded ${folded} concept(s) within one session ` +
-            `(budget ${budget}), now ${current.payload.concepts.length}/${CONCEPT_CAP}`
+            `(budget ${budget}), now ${size()}/${CONCEPT_CAP}`
         )
       }
     }
   }
 
-  /* Stage 2: bridging rounds over the combined survivors, cross-session groups only. */
+  /* Stage 2: bridging rounds over the combined survivors, cross-session groups only. (A refinement
+     has already bridged its new concepts above.) */
   for (
     let round = 1;
-    sessionIds.length > 1 && !modelDown && current.payload.concepts.length > CONCEPT_CAP && round <= BRIDGE_ROUNDS;
+    !refinement && sessionIds.length > 1 && !modelDown && over() > 0 && round <= BRIDGE_ROUNDS;
     round += 1
   ) {
-    const groups = await ask('bridge', rankConcepts(current.payload), current.payload.concepts.length - CONCEPT_CAP)
+    const groups = await ask('bridge', ranked(), over())
     if (groups.length === 0) break
     const folded = apply(groups, 'bridgeStageFolds')
     bump({ bridgeGroups: groups.length })
     logger.info(
       `conceptGraph: topic ${topicId} bridge round ${round} folded ${folded} concept(s) in ${groups.length} ` +
-        `cross-session group(s), now ${current.payload.concepts.length}/${CONCEPT_CAP}`
+        `cross-session group(s), now ${size()}/${CONCEPT_CAP}`
     )
   }
 
-  /* Stage 3: whatever is still over, any grouping, a bounded number of rounds. */
-  for (let round = 1; !modelDown && current.payload.concepts.length > CONCEPT_CAP && round <= MAX_FOLD_ROUNDS; round += 1) {
-    const groups = await ask('tighten', rankConcepts(current.payload), current.payload.concepts.length - CONCEPT_CAP)
+  /* Stage 3: whatever is still over, any grouping, a bounded number of rounds. On a refinement only
+     the new concepts and the least central established ones may fold. */
+  for (let round = 1; !modelDown && over() > 0 && round <= MAX_FOLD_ROUNDS; round += 1) {
+    let foldable: Set<string> | undefined
+    if (refinement) {
+      const leastCentral = ranked()
+        .filter((c) => established.has(c.id))
+        .slice(0, 2 * over())
+      foldable = new Set([...ranked().filter(isFresh), ...leastCentral].map((c) => c.id))
+    }
+    const groups = await ask(scope === 'event' && !refinement ? 'event' : 'tighten', ranked(), over(), foldable)
     if (groups.length === 0) continue
     const folded = apply(groups, 'tightenFolds')
     logger.info(
-      `conceptGraph: topic ${topicId} fold round ${round} folded ${folded} concept(s), now ` +
-        `${current.payload.concepts.length}/${CONCEPT_CAP}`
+      `conceptGraph: topic ${topicId} fold round ${round} folded ${folded} concept(s), now ${size()}/${CONCEPT_CAP}`
     )
   }
 
-  if (current.payload.concepts.length > CONCEPT_CAP) {
-    const before = current.payload.concepts.length
-    const plan = deterministicPlan(current.payload, before - CONCEPT_CAP)
+  if (over() > 0) {
+    const before = size()
+    const plan = deterministicPlan(current.payload, before - CONCEPT_CAP, refinement ? established : undefined)
     const dominated = logBalance(current.payload, plan, topicId)
     current = applyFolds(current, plan, safety, true)
     current.report = { ...current.report, dominatedGroups: current.report.dominatedGroups + dominated }
     logger.info(
-      `conceptGraph: topic ${topicId} folded ${before - current.payload.concepts.length} concept(s) by the ` +
-        `fallback rule, now ${current.payload.concepts.length}/${CONCEPT_CAP}`
+      `conceptGraph: topic ${topicId} folded ${
+        before - size()
+      } concept(s) by the fallback rule, now ${size()}/${CONCEPT_CAP}`
     )
   }
 
-  if (current.payload.concepts.length > CONCEPT_CAP) {
+  if (over() > 0) {
     throw new Error(
-      `conceptGraph: topic ${topicId} still has ${current.payload.concepts.length} concepts after folding ` +
+      `conceptGraph: topic ${topicId} still has ${size()} concepts after folding ` +
         `(cap ${CONCEPT_CAP}) — the fallback fold should always reach the cap`
     )
   }
@@ -663,4 +877,13 @@ export const foldToCap = async (
   return current
 }
 
-export default { proposeConsolidations, foldToCap, deterministicPlan, rankConcepts, sessionBalance, trimGroups }
+export default {
+  proposeConsolidations,
+  foldToCap,
+  deterministicPlan,
+  rankConcepts,
+  sessionBalance,
+  trimGroups,
+  sessionBudgets,
+  stageHeadroom
+}

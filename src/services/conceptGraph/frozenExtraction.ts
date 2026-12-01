@@ -28,6 +28,23 @@ export const parseFrozenExtraction = (raw: string): FrozenExtraction => {
   if (!Array.isArray(data.sourceMessages)) throw new Error('frozen extraction has no sourceMessages')
   if (!Array.isArray(data.aliases) || !data.aliases.every(isStringArray))
     throw new Error('frozen extraction aliases are malformed')
+  /* Optional, and absent from a file captured before event graphs existed: those events' sources are re-read instead. */
+  if (data.eventSources !== undefined) {
+    const pairs = (v: unknown) =>
+      Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === 'string'))
+    if (
+      !Array.isArray(data.eventSources) ||
+      !data.eventSources.every(
+        (e) =>
+          typeof e?.conversationId === 'string' &&
+          isStringArray(e.texts) &&
+          Array.isArray(e.messages) &&
+          pairs(e.sourceRefs) &&
+          pairs(e.pollRefs)
+      )
+    )
+      throw new Error('frozen extraction eventSources are malformed')
+  }
   return data as FrozenExtraction
 }
 
@@ -37,6 +54,7 @@ export const describeFrozenExtraction = (frozen: FrozenExtraction) => ({
   concepts: new Set(frozen.results.flatMap((r) => r.concepts.map((c) => c.label))).size,
   contributions: frozen.results.reduce((n, r) => n + r.contributions.length, 0),
   aliasGroups: frozen.aliases.length,
+  eventSources: frozen.eventSources?.length ?? 0,
   sessions: new Set(
     frozen.results.flatMap((r) =>
       [...r.concepts, ...r.contributions].map((n) => n.provenance?.conversationId).filter(Boolean)

@@ -150,7 +150,13 @@ describe('concept graph node shape', () => {
         concepts: [{ id: 'c1', label: 'A', conversationIds: ['conv1', 'conv2'] }],
         contributions: [],
         sessions: [
-          { conversationId: 'conv1', order: 1, title: 'Opening', date: '2026-01-01T10:00:00.000Z' },
+          {
+            conversationId: 'conv1',
+            order: 1,
+            title: 'Opening',
+            date: '2026-01-01T10:00:00.000Z',
+            artifactId: '6750a665664156091cdf5a31'
+          },
           { conversationId: 'conv2', order: 2 }
         ]
       })
@@ -159,6 +165,8 @@ describe('concept graph node shape', () => {
     expect(error).toBeUndefined()
     expect(value.concepts[0].conversationIds).toEqual(['conv1', 'conv2'])
     expect(value.sessions).toHaveLength(2)
+    expect(value.sessions[0].artifactId).toBe('6750a665664156091cdf5a31')
+    expect(value.sessions[1].artifactId).toBeUndefined()
   })
 
   it('rejects a malformed session, and any identifying key on one', () => {
@@ -167,6 +175,7 @@ describe('concept graph node shape', () => {
     expect(withSession({ conversationId: 'c', order: 0 })).toBeDefined()
     expect(withSession({ conversationId: 'c', order: 1, date: 'yesterday' })).toBeDefined()
     expect(withSession({ conversationId: 'c', order: 1, pseudonym: 'Bold Aardvark' })).toBeDefined()
+    expect(withSession({ conversationId: 'c', order: 1, artifactId: 42 })).toBeDefined()
   })
 
   it('accepts optional provenance on any node kind', () => {

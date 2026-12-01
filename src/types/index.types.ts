@@ -1141,12 +1141,12 @@ export interface ConceptGraphPayload {
      series (topic) refinement, which is the only graph that draws on more than one
      conversation; a single-conversation graph omits it. */
   sessions?: GraphSession[]
-  /* Every concept folded away to keep the series graph within CONCEPT_CAP, one record each.
+  /* Every concept folded away to keep the graph (series or event) within CONCEPT_CAP, one record each.
      Absent when nothing has been folded, and on versions written before folds were recorded. */
   foldedConcepts?: GraphFoldedConcept[]
 }
 
-/* A concept folded into another because the series graph outgrew CONCEPT_CAP
+/* A concept folded into another because the series or event graph outgrew CONCEPT_CAP
    (services/conceptGraph/topicGraph.ts). Kept beside `concepts` rather than in it, so a client
    that knows nothing about folds still draws only the capped surface.
 
@@ -1181,6 +1181,9 @@ export interface GraphSession {
   title?: string
   /* ISO 8601 start of the event (scheduled time when it never started). Omitted when unknown. */
   date?: string
+  /* Id of this event's own concept graph artifact. Omitted when the event has none (too little content,
+     nothing survived assembly) and on series versions written before event graphs were linked. */
+  artifactId?: string
 }
 
 /**

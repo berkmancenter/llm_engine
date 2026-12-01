@@ -36,8 +36,27 @@ describe('frozen extraction files', () => {
       concepts: 2,
       contributions: 1,
       aliasGroups: 1,
+      eventSources: 0,
       sessions: 2
     })
+  })
+
+  it('keeps per-event sources when present, and accepts a file without them (frozen-prefold-1.json shape)', () => {
+    expect(parseFrozenExtraction(serializeFrozenExtraction(sample())).eventSources).toBeUndefined()
+    const withSources: FrozenExtraction = {
+      ...sample(),
+      eventSources: [
+        {
+          conversationId: 'c1',
+          texts: ['fake'],
+          messages: [{ _id: 'm1' }],
+          sourceRefs: [['m1', 'm1'] as [string, string]],
+          pollRefs: []
+        }
+      ]
+    }
+    expect(parseFrozenExtraction(serializeFrozenExtraction(withSources))).toEqual(withSources)
+    expect(describeFrozenExtraction(withSources).eventSources).toBe(1)
   })
 
   it.each([
@@ -47,7 +66,16 @@ describe('frozen extraction files', () => {
     ['a malformed result', JSON.stringify({ ...sample(), results: [{ concepts: [] }] }), /without concepts/],
     ['non-string texts', JSON.stringify({ ...sample(), texts: [1] }), /texts/],
     ['missing sourceMessages', JSON.stringify({ ...sample(), sourceMessages: undefined }), /sourceMessages/],
-    ['malformed aliases', JSON.stringify({ ...sample(), aliases: [[1]] }), /aliases/]
+    ['malformed aliases', JSON.stringify({ ...sample(), aliases: [[1]] }), /aliases/],
+    ['malformed eventSources', JSON.stringify({ ...sample(), eventSources: [{ conversationId: 'c1' }] }), /eventSources/],
+    [
+      'malformed tag maps',
+      JSON.stringify({
+        ...sample(),
+        eventSources: [{ conversationId: 'c1', texts: [], messages: [], sourceRefs: [['m1']], pollRefs: [] }]
+      }),
+      /eventSources/
+    ]
   ])('rejects %s', (_name, raw, message) => {
     expect(() => parseFrozenExtraction(raw as string)).toThrow(message as RegExp)
   })
