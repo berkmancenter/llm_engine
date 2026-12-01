@@ -638,15 +638,43 @@ function extractCompleteSentences(text: string): { sentences: string[]; remainde
  * - After the first tool call: speaks sentences immediately as they stream, since the
  *   model is generating from research already in hand and does not interleave narration.
  *
+ * `hardBreakMarker` (optional) is an immediate release point independent of sentence
+ * punctuation — the moment it appears anywhere in the accumulating raw text, everything
+ * before it is flushed to onChunk right away and nothing after it is ever forwarded.
+ * extractCompleteSentences only releases text at `[.!?]` followed by whitespace/end — a
+ * marker placed directly after punctuation with no separating whitespace would otherwise
+ * never trigger that boundary, silently buffering everything up to the *next* real
+ * sentence break instead (defeating live streaming for exactly the case this exists to
+ * speak early). Checking the marker ahead of the punctuation check removes that
+ * dependency on the model's own formatting entirely.
+ *
  * Returns the same LangGraph final state agent.invoke() would have returned.
  */
-async function streamAgentAndReportChunks(agent, messages, recursionLimit: number, onChunk: (text: string) => void) {
+async function streamAgentAndReportChunks(
+  agent,
+  messages,
+  recursionLimit: number,
+  onChunk: (text: string) => void,
+  hardBreakMarker?: string
+) {
   const stream = agent.streamEvents({ messages }, { version: 'v2', recursionLimit })
   const pendingByRun = new Map<string, string>()
   let toolCalledOnce = false
   let liveBuffer = ''
+  let hardBreakHit = false
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let finalState: any = null
+
+  // Flushes text up to hardBreakMarker (if present) via onChunk and reports whether it was
+  // found, so the caller can stop accumulating/forwarding anything further for this turn.
+  function releaseUpToHardBreak(text: string): boolean {
+    if (!hardBreakMarker) return false
+    const markerIndex = text.indexOf(hardBreakMarker)
+    if (markerIndex === -1) return false
+    const before = text.slice(0, markerIndex)
+    if (before) onChunk(before)
+    return true
+  }
 
   for await (const event of stream) {
     if (event.event === 'on_tool_start') {
@@ -656,6 +684,7 @@ async function streamAgentAndReportChunks(agent, messages, recursionLimit: numbe
       continue
     }
     if (event.event === 'on_chat_model_stream') {
+      if (hardBreakHit) continue
       const chunk = event.data?.chunk
       const toolCallChunks = chunk?.tool_call_chunks
       if (Array.isArray(toolCallChunks) && toolCallChunks.length > 0) continue
@@ -665,6 +694,11 @@ async function streamAgentAndReportChunks(agent, messages, recursionLimit: numbe
 
       if (toolCalledOnce) {
         liveBuffer += textPiece
+        if (releaseUpToHardBreak(liveBuffer)) {
+          hardBreakHit = true
+          liveBuffer = ''
+          continue
+        }
         const { sentences, remainder } = extractCompleteSentences(liveBuffer)
         liveBuffer = remainder
         for (const sentence of sentences) onChunk(sentence)
@@ -680,6 +714,10 @@ async function streamAgentAndReportChunks(agent, messages, recursionLimit: numbe
       const toolCalls = event.data?.output?.tool_calls
       const calledTool = Array.isArray(toolCalls) && toolCalls.length > 0
       if (calledTool) continue
+      if (releaseUpToHardBreak(buffered)) {
+        hardBreakHit = true
+        continue
+      }
       const { sentences, remainder } = extractCompleteSentences(buffered)
       for (const sentence of sentences) onChunk(sentence)
       const trailing = remainder.trim()
@@ -691,8 +729,10 @@ async function streamAgentAndReportChunks(agent, messages, recursionLimit: numbe
     }
   }
 
-  const trailing = liveBuffer.trim()
-  if (trailing) onChunk(trailing)
+  if (!hardBreakHit) {
+    const trailing = liveBuffer.trim()
+    if (trailing) onChunk(trailing)
+  }
 
   if (!finalState) {
     throw new Error('Streaming agent run ended without a final LangGraph state')
@@ -708,7 +748,7 @@ async function getAgentStructuredResponse(
   responseSchema?,
   chatHistory?,
   recursionLimit = 20,
-  options?: { returnToolTrace?: boolean; onChunk?: (text: string) => void }
+  options?: { returnToolTrace?: boolean; onChunk?: (text: string) => void; hardBreakMarker?: string }
 ) {
   // Add format instructions to system prompt if schema is provided
   let finalSystemPrompt = systemPrompt
@@ -737,7 +777,7 @@ ${parser.getFormatInstructions()}`
   ]
 
   const agentResult = options?.onChunk
-    ? await streamAgentAndReportChunks(agent, messages, recursionLimit, options.onChunk)
+    ? await streamAgentAndReportChunks(agent, messages, recursionLimit, options.onChunk, options.hardBreakMarker)
     : await agent.invoke({ messages }, { recursionLimit })
 
   const toolTrace = options?.returnToolTrace === true ? extractToolCallTraceFromAgentResult(agentResult) : undefined

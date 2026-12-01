@@ -5,7 +5,12 @@ import { defaultLLMModel, defaultLLMPlatform } from '../helpers/getModelChat.js'
 import { eventAssistantLLMTemplates, eventAssistantLlmTemplateVars, answerQuestion } from './eventQuestionHandler.js'
 import logger from '../../config/logger.js'
 import getDefaultEventAssistantToolNames from './eventAssistantDefaultTools.js'
-import { extractVoiceQuestion, evaluateVoiceTrigger, matchAnnouncementTrigger } from '../helpers/voiceDirectives.js'
+import {
+  extractVoiceQuestion,
+  evaluateVoiceTrigger,
+  matchAnnouncementTrigger,
+  createVoiceChunkFilter
+} from '../helpers/voiceDirectives.js'
 import websocketGateway from '../../websockets/websocketGateway.js'
 import { currentGroupChannelName } from '../helpers/groupChatChannel.js'
 
@@ -183,11 +188,15 @@ export default verify({
       if (!voiceTarget) return []
       const { transcriptChannel, requestId } = voiceTarget
 
+      // The model streams its answer as <voice>short paraphrase</voice>full chat answer in one
+      // generation — createVoiceChunkFilter forwards only the paraphrase live, so this is
+      // already section-filtered by the time it reaches broadcastChunk; no change needed to
+      // the streaming mechanism itself.
       let chunkStreamed = false
-      const onChunk = (text: string) => {
+      const onChunk = createVoiceChunkFilter((text: string) => {
         chunkStreamed = true
         broadcastChunk(conversationId, transcriptChannel.name, requestId, text, false, 'chunk')
-      }
+      })
 
       let responses
       try {
@@ -197,12 +206,13 @@ export default verify({
         // Not every path inside answerQuestion streams via onChunk — e.g. the no-tools branch
         // resolves the full answer in one shot with no chunk callback at all. Without this
         // fallback that answer is silently dropped from the transcript/TTS stream (it's still
-        // posted to chat below either way). Covers any other future path that resolves without
-        // streaming too, with no changes needed there.
+        // posted to chat below either way). voiceText (the already-parsed paraphrase) is
+        // preferred over the full chat text when present; falls back to the full text only
+        // when no </voice> marker was found at all (see parseVoiceSection).
         if (!chunkStreamed) {
-          const fullText = responses[0]?.message?.text
-          if (fullText) {
-            await broadcastChunk(conversationId, transcriptChannel.name, requestId, fullText, false, 'fallback chunk')
+          const fallbackText = responses[0]?.voiceText ?? responses[0]?.message?.text
+          if (fallbackText) {
+            await broadcastChunk(conversationId, transcriptChannel.name, requestId, fallbackText, false, 'fallback chunk')
           }
         }
       } finally {
@@ -251,7 +261,11 @@ export default verify({
       conversationHistory,
       channels: userMessage?.channels,
       promptType: responses[0]?.promptType,
-      topic: responses[0]?.topic
+      topic: responses[0]?.topic,
+      // Not persisted on the message (see agentResponseToMessageData) — a hand-raised
+      // response that's never called upon never reaches the transcript at all, so this
+      // trace is the only durable record of what it would have said.
+      voiceText: responses[0]?.voiceText
     }
   }
 })
