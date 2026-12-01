@@ -5,6 +5,8 @@ import { getChatPromptResponse } from '../../agents/helpers/llmChain.js'
 import { ConceptGraphPayload, GraphConcept } from '../../types/index.types.js'
 import { addReports, assembleGraph, AssemblyReport } from './assemble.js'
 import { StatementCheckInput } from './quoteSafety.js'
+import { overlap, tokens } from './tokens.js'
+import { repairFolds, FoldStep } from './repair.js'
 import { CONCEPT_CAP, MAX_FOLD_ROUNDS, payloadToExtraction, SOFT_MEMBER_CAP } from './topicGraph.js'
 
 /*
@@ -321,39 +323,6 @@ const foldedCounts = (payload: ConceptGraphPayload): Map<string, number> =>
     ])
   )
 
-const STOPWORDS = new Set([
-  'about',
-  'their',
-  'there',
-  'these',
-  'those',
-  'which',
-  'while',
-  'where',
-  'other',
-  'into',
-  'from',
-  'with',
-  'that',
-  'this',
-  'what',
-  'when',
-  'they',
-  'have',
-  'been',
-  'more',
-  'than',
-  'such',
-  'also'
-])
-const tokens = (text: string) =>
-  new Set(
-    text
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 4 && !STOPWORDS.has(t))
-  )
-
 /**
  * The fallback for whatever the model would not fold: exactly `count` folds, chosen by a fixed
  * rule, so the same graph always folds the same way.
@@ -394,7 +363,6 @@ export const deterministicPlan = (payload: ConceptGraphPayload, count: number, s
   const words = new Map(payload.concepts.map((c) => [c.id, tokens(`${c.label} ${c.gloss ?? ''}`)]))
   const held = foldedCounts(payload)
   const sessionsOf = new Map(payload.concepts.map((c) => [c.id, new Set(c.conversationIds ?? [])]))
-  const overlap = (a: Set<string>, b: Set<string>) => [...a].filter((x) => b.has(x)).length
 
   const groups = new Map<string, string[]>()
   for (const member of members) {
@@ -485,6 +453,7 @@ type CounterKey =
   | 'overshootRejections'
   | 'overshootTrims'
   | 'displacedConcepts'
+  | 'dominatedGroups'
 
 /* A proposal removing more than this many past what is needed is rejected and asked for again. */
 const OVERSHOOT_TOLERANCE = 2
@@ -597,6 +566,25 @@ const applyFolds = (
   }
 }
 
+/* What the dev control hook is given: the graph as the fold left it and as the repair left it (the same fold). */
+export interface RepairControlEvent {
+  scope: 'series' | 'event'
+  topicId?: string
+  before: ConceptGraphPayload
+  after: ConceptGraphPayload
+  report: AssemblyReport
+}
+
+let repairControlHook: ((event: RepairControlEvent) => void) | undefined
+
+/*
+ * Dev tooling only (scripts/conceptGraphFrozen.ts --control-dir): lets a run keep the pre-repair graph beside the
+ * repaired one, so repair can be judged against the very same fold. Nothing in production sets it.
+ */
+export const setRepairControlHook = (hook?: (event: RepairControlEvent) => void) => {
+  repairControlHook = hook
+}
+
 /**
  * Folds the payload until it holds at most CONCEPT_CAP concepts, whatever the number of events.
  *
@@ -645,6 +633,10 @@ export const foldToCap = async (
 ): Promise<Folding> => {
   let current: Folding = { payload, report }
   let modelDown = false
+  /* Everything the repair pass needs to re-assemble from the pre-fold graph: each application of fold groups, in
+     order, and the counters this function adds to the report outside assembly. */
+  const steps: FoldStep[] = []
+  const extras: Partial<Record<keyof AssemblyReport, number>> = {}
 
   const offer = (concepts: (GraphConcept & { degree: number })[], heldBy: Map<string, number>, foldable?: Set<string>) =>
     concepts.map((c) => ({
@@ -660,7 +652,10 @@ export const foldToCap = async (
 
   const bump = (counters: Partial<Record<CounterKey, number>>) => {
     const next = { ...current.report }
-    for (const [key, n] of Object.entries(counters)) next[key] = (next[key] ?? 0) + (n ?? 0)
+    for (const [key, n] of Object.entries(counters)) {
+      next[key] = (next[key] ?? 0) + (n ?? 0)
+      extras[key] = (extras[key] ?? 0) + (n ?? 0)
+    }
     current = { ...current, report: next }
   }
 
@@ -709,7 +704,8 @@ export const foldToCap = async (
     const before = current.payload.concepts.length
     const dominated = logBalance(current.payload, groups, topicId)
     current = applyFolds(current, groups, safety, false)
-    current.report = { ...current.report, dominatedGroups: current.report.dominatedGroups + dominated }
+    steps.push({ groups, forced: false })
+    bump({ dominatedGroups: dominated })
     bump({ [counter]: before - current.payload.concepts.length })
     return before - current.payload.concepts.length
   }
@@ -844,7 +840,8 @@ export const foldToCap = async (
     const plan = deterministicPlan(current.payload, before - CONCEPT_CAP, refinement ? established : undefined)
     const dominated = logBalance(current.payload, plan, topicId)
     current = applyFolds(current, plan, safety, true)
-    current.report = { ...current.report, dominatedGroups: current.report.dominatedGroups + dominated }
+    steps.push({ groups: plan, forced: true })
+    bump({ dominatedGroups: dominated })
     logger.info(
       `conceptGraph: topic ${topicId} folded ${
         before - size()
@@ -857,6 +854,17 @@ export const foldToCap = async (
       `conceptGraph: topic ${topicId} still has ${size()} concepts after folding ` +
         `(cap ${CONCEPT_CAP}) — the fallback fold should always reach the cap`
     )
+  }
+  /* Repair: survivors that gathered members that do not belong give them up (see repair.ts). Skipped when the model
+     is down, and fails open on any error, so the fold above stands either way. */
+  if (!modelDown && current.payload.foldedConcepts?.length) {
+    const before = current
+    current = await repairFolds({ llm, base: { payload, report }, steps, current, extras, safety, scope, topicId })
+    try {
+      repairControlHook?.({ scope, topicId, before: before.payload, after: current.payload, report: current.report })
+    } catch (error) {
+      logger.warn(`conceptGraph: repair control hook failed: ${error instanceof Error ? error.message : error}`)
+    }
   }
   const oversized = [...foldedCounts(current.payload)].filter(([, n]) => n > SOFT_MEMBER_CAP)
   current.report = { ...current.report, oversizedSurvivors: oversized.length }

@@ -134,6 +134,13 @@ export interface AssemblyReport {
   overshootTrims: number
   /* Earlier survivors folded away to make room for concepts a newly added event brought (consolidate.ts' displacement rule). */
   displacedConcepts: number
+  /* The repair pass after the cap fold (repair.ts): survivors checked for members that do not belong, members the
+     model said did not, members moved to a better-fitting survivor, and rounds run. Moves are model decisions, so
+     they never count toward forcedFolds. */
+  repairChecked: number
+  repairMisfits: number
+  repairMoved: number
+  repairRounds: number
 }
 
 export const emptyAssemblyReport = (): AssemblyReport => ({
@@ -159,7 +166,11 @@ export const emptyAssemblyReport = (): AssemblyReport => ({
   tightenFolds: 0,
   overshootRejections: 0,
   overshootTrims: 0,
-  displacedConcepts: 0
+  displacedConcepts: 0,
+  repairChecked: 0,
+  repairMisfits: 0,
+  repairMoved: 0,
+  repairRounds: 0
 })
 
 /* Field-by-field sum, for a payload that has been through more than one assembly pass. */

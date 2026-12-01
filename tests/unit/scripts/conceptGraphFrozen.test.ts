@@ -14,6 +14,12 @@ jest.unstable_mockModule('mongoose', () => ({
 jest.unstable_mockModule('../src/config/config.js', () => ({ default: { mongoose: { url: 'test', options: {} } } }))
 jest.unstable_mockModule('../src/models/user.model/baseUser.model.js', () => ({ default: { findById } }))
 jest.unstable_mockModule('../src/services/conceptGraph/index.js', () => ({ default: { refineTopicGraph } }))
+let hook: ((e: unknown) => void) | undefined
+jest.unstable_mockModule('../src/services/conceptGraph/consolidate.js', () => ({
+  setRepairControlHook: (h?: (e: unknown) => void) => {
+    hook = h
+  }
+}))
 const { default: conceptGraphFrozen, parseArgs } = await import('../../../scripts/conceptGraphFrozen.js')
 
 const TOPIC = 'a'.repeat(24)
@@ -46,6 +52,28 @@ describe('conceptGraphFrozen script', () => {
       file: 'f',
       caller: USER
     })
+    expect(parseArgs(['fold', TOPIC, 'f', `--caller=${USER}`, '--control-dir=/x']).controlDir).toBe('/x')
+  })
+
+  it('--control-dir installs the repair control hook, which writes before and after, and removes it afterwards', async () => {
+    const file = path.join(dir, 'in.json')
+    fs.writeFileSync(file, JSON.stringify(frozen))
+    const out = path.join(dir, 'control')
+    refineTopicGraph.mockImplementation(async () => {
+      const before = { concepts: [{ id: 'a' }] }
+      const after = { concepts: [{ id: 'b' }] }
+      hook?.({ scope: 'event', topicId: 'conv1', before, after, report: { repairMoved: 1 } })
+      return { report: {} }
+    })
+    await conceptGraphFrozen(['fold', TOPIC, file, `--caller=${USER}`, `--control-dir=${out}`])
+    const written = JSON.parse(fs.readFileSync(path.join(out, 'event-conv1.json'), 'utf8'))
+    expect(written).toMatchObject({
+      scope: 'event',
+      before: { concepts: [{ id: 'a' }] },
+      after: { concepts: [{ id: 'b' }] }
+    })
+    expect(written.report.repairMoved).toBe(1)
+    expect(hook).toBeUndefined()
   })
 
   it('capture writes the extraction file and requires something to have been extracted', async () => {

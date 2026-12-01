@@ -118,4 +118,75 @@ describe('refineTopicGraph, folding from a frozen extraction', () => {
     expect(promptCalls('building a concept map of what the discussion turned on').length).toBeGreaterThan(0)
     expect(onExtraction).not.toHaveBeenCalled()
   })
+
+  it('repairs a catch-all after the cap fold when folding from a frozen extraction, and says so in the note', async () => {
+    /* 27 concepts around a hub of their own, one of which (Compost heaps) belongs with Gardening, not with the hub. */
+    const labels = [
+      'Hub theme',
+      'Gardening',
+      'Compost heaps',
+      'Hub case one',
+      'Hub case two',
+      ...Array.from({ length: 22 }, (_, i) => `Side theme ${i}`)
+    ]
+    const pairs: [string, string][] = [
+      ['Hub case one', 'Hub theme'],
+      ['Hub case two', 'Hub theme'],
+      ['Compost heaps', 'Gardening'],
+      ['Hub theme', 'Side theme 0'],
+      ['Gardening', 'Side theme 1'],
+      ...Array.from({ length: 21 }, (_, i): [string, string] => [`Side theme ${i + 1}`, `Side theme ${i}`])
+    ]
+    const frozen = {
+      version: 1,
+      results: [
+        {
+          concepts: labels.map((label) => ({ label, gloss: `About ${label.toLowerCase()}.` })),
+          contributions: pairs.map(([a, b], i) => ({ kind: `relates ${i}`, concepts: [a, b] })),
+          originPrompts: []
+        }
+      ],
+      texts: [],
+      sourceMessages: [],
+      aliases: []
+    }
+    let folded = false
+    mockGetChatPromptResponse.mockImplementation(async (_llm: unknown, systemPrompt: string, _human: string, vars) => {
+      if (systemPrompt.includes('Chatham House Rule')) return { flagged: [] }
+      if (systemPrompt.includes('trimming an overgrown')) {
+        if (folded) return { folds: [] }
+        folded = true
+        return { folds: [{ into: 'Hub theme', fold: ['Hub case one', 'Hub case two', 'Compost heaps'] }] }
+      }
+      if (systemPrompt.includes('checking a grouping')) {
+        return { verdicts: [{ concept: 'Compost heaps', belongs: false }] }
+      }
+      if (systemPrompt.includes('checking proposed changes')) {
+        return { verdicts: [{ concept: 'Compost heaps', currentPoor: true, better: true }] }
+      }
+      if (systemPrompt.includes('repairing a grouping')) {
+        expect(String(vars.concepts)).toContain('"Gardening"')
+        return { placements: [{ concept: 'Compost heaps', theme: 'Gardening' }] }
+      }
+      throw new Error(`unexpected prompt: ${systemPrompt.slice(0, 80)}`)
+    })
+
+    const result = await conceptGraphService.refineTopicGraph(topicId, agent, undefined, {
+      reset: true,
+      frozen,
+      eventGraphs: false
+    })
+
+    const { payload } = result!.version
+    const survivorOf = (label: string) =>
+      payload.concepts.find((c) => c.id === payload.foldedConcepts!.find((f) => f.label === label)!.foldedInto)!.label
+    expect(payload.concepts).toHaveLength(24)
+    expect(survivorOf('Compost heaps')).toBe('Gardening')
+    expect(survivorOf('Hub case one')).toBe('Hub theme')
+    expect(payload.foldedConcepts!.some((f) => f.forced)).toBe(false)
+    expect(result!.version.note).toMatch(
+      /grouped 3 concepts into related themes to stay within 24; each is still listed under the theme it was grouped into; regrouped 1 for fit/
+    )
+    expect(result!.version.note).not.toMatch(/fold/i)
+  })
 })

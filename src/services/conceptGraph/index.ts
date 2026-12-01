@@ -674,7 +674,9 @@ const groupedNote = (report: AssemblyReport) => {
   const forced = report.forcedFolds > 0 ? ` (${report.forcedFolds} grouped automatically)` : ''
   return (
     ` — grouped ${report.foldedConcepts} concept${report.foldedConcepts === 1 ? '' : 's'}${forced} into ` +
-    `related themes to stay within ${CONCEPT_CAP}; each is still listed under the theme it was grouped into`
+    `related themes to stay within ${CONCEPT_CAP}; each is still listed under the theme it was grouped into${
+      report.repairMoved > 0 ? `; regrouped ${report.repairMoved} for fit` : ''
+    }`
   )
 }
 
@@ -683,7 +685,8 @@ const foldSummary = (report: AssemblyReport) =>
   `folded ${report.foldedConcepts} (forced ${report.forcedFolds}; stages: session ${report.sessionStageFolds}, ` +
   `bridge ${report.bridgeStageFolds}, tighten ${report.tightenFolds}; overshoot rejected ${report.overshootRejections}, ` +
   `trimmed ${report.overshootTrims}; over-5 survivors ${report.oversizedSurvivors}; collapsed contributions ` +
-  `${report.collapsedContributions}, duplicates ${report.duplicateContributions}, statements lost ${report.collapsedStatements})`
+  `${report.collapsedContributions}, duplicates ${report.duplicateContributions}, statements lost ${report.collapsedStatements}; repair checked ${report.repairChecked}, misfits ${report.repairMisfits}, ` +
+  `moved ${report.repairMoved}, rounds ${report.repairRounds})`
 
 /* Writes an event graph as a version of the conversation's graph artifact, creating the artifact when it has none. */
 const saveEventGraph = async (

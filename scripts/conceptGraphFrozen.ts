@@ -9,13 +9,18 @@
  *
  * Both write a new version to the database MONGODB_URL points at, so aim it at a throwaway local database.
  * Options: --caller=<baseUserId> (required, an existing user that may write the artifact).
+ *          --control-dir=<dir> (optional) writes, for every graph whose fold the repair pass ran on, <scope>-<id>.json
+ *          holding the payload before repair and after it (same fold, so repair off vs on), with the repair report.
+ *          The files hold contribution statements: keep them under /srv/dev/scratch.
  * Run from a build: NODE_ENV=development MONGODB_URL=... node dist/scripts/conceptGraphFrozen.js fold ...
  */
 import fs from 'node:fs'
+import path from 'node:path'
 import mongoose from 'mongoose'
 import { pathToFileURL } from 'node:url'
 import config from '../src/config/config.js'
 import BaseUser from '../src/models/user.model/baseUser.model.js'
+import { setRepairControlHook } from '../src/services/conceptGraph/consolidate.js'
 import conceptGraphService, { FrozenExtraction } from '../src/services/conceptGraph/index.js'
 import {
   describeFrozenExtraction,
@@ -30,11 +35,22 @@ export const parseArgs = (args: string[]) => {
   if (!file) throw new Error('a file path is required')
   const caller = rest.find((a) => a.startsWith('--caller='))?.split('=')[1]
   if (!caller || !mongoose.isValidObjectId(caller)) throw new Error('--caller=<baseUserId> is required')
-  return { command, topicId, file, caller }
+  const controlDir = rest.find((a) => a.startsWith('--control-dir='))?.slice('--control-dir='.length)
+  return { command, topicId, file, caller, ...(controlDir && { controlDir }) }
 }
 
 export default async function conceptGraphFrozen(args: string[]) {
-  const { command, topicId, file, caller } = parseArgs(args)
+  const { command, topicId, file, caller, controlDir } = parseArgs(args)
+  if (controlDir) {
+    fs.mkdirSync(controlDir, { recursive: true, mode: 0o2770 })
+    setRepairControlHook((e) => {
+      const name = `${e.scope}-${e.topicId ?? 'unknown'}.json`
+      const { scope, topicId: id, before, after, report } = e
+      fs.writeFileSync(path.join(controlDir, name), JSON.stringify({ scope, topicId: id, before, after, report }), {
+        mode: 0o660
+      })
+    })
+  }
   const frozen = command === 'fold' ? parseFrozenExtraction(fs.readFileSync(file, 'utf8')) : undefined
   if (frozen) console.log('frozen extraction:', JSON.stringify(describeFrozenExtraction(frozen)))
   try {
@@ -57,6 +73,7 @@ export default async function conceptGraphFrozen(args: string[]) {
     }
     console.log('report:', JSON.stringify(result?.report ?? null))
   } finally {
+    setRepairControlHook(undefined)
     await mongoose.disconnect()
   }
 }

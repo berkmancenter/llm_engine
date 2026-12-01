@@ -231,8 +231,6 @@ const fold = (payload: ConceptGraphPayload, events: number, settled?: Set<string
   foldToCap({}, payload, emptyAssemblyReport(), safety, 'topic1', sessionLabels(events), settled)
 
 const survivorsOf = (payload: ConceptGraphPayload) => new Map(payload.concepts.map((c) => [c.id, c]))
-const sessionsOfLabel = (payload: ConceptGraphPayload, label: string) =>
-  new Set(payload.concepts.find((c) => c.label === label)?.conversationIds ?? [])
 
 /* ---------- budgets ---------- */
 
@@ -465,7 +463,7 @@ describe('adding event N+1 by an ordinary refinement', () => {
     expect(fresh.every((c) => c.conversationIds?.length === 1 && c.conversationIds[0] === 'conv-5')).toBe(true)
     // displacement is bounded and takes only the least central established concepts
     const gone = [...settled].filter((id) => !folded.concepts.some((c) => c.id === id))
-    expect(gone.length).toBe(report.displacedConcepts)
+    expect(gone).toHaveLength(report.displacedConcepts)
     expect(gone.length).toBeLessThanOrEqual(DISPLACEMENT_MAX)
     const order = rankConcepts(merged)
       .filter((c) => settled.has(c.id))
@@ -518,7 +516,7 @@ describe('adding event N+1 by an ordinary refinement', () => {
       { unique: 5, subs: 2, heavy: 1 },
       { unique: 5, subs: 2, heavy: 1 }
     ])
-    expect(base.concepts.length).toBe(20)
+    expect(base.concepts).toHaveLength(20)
     const { settled, payload: folded, report } = await refine(base, eventExtraction(5, { unique: 8, subs: 1 }), 5)
 
     expect(folded.concepts.length).toBeLessThanOrEqual(CONCEPT_CAP)
