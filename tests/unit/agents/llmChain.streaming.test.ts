@@ -194,4 +194,76 @@ describe('streamAgentAndReportChunks', () => {
 
     expect(chunks).toEqual(['The sky is blue.', 'The grass is green.'])
   })
+
+  describe('hardBreakMarker', () => {
+    it('releases text up to the marker immediately, even directly adjacent to punctuation with no whitespace', async () => {
+      const chunks: string[] = []
+      const events = [
+        toolStartEvent('t1'),
+        // No space between the period and the marker — exactly the case that defeats
+        // extractCompleteSentences' own boundary check on its own.
+        chatStreamEvent('r2', 'Short paraphrase.</voice>Full detailed answer begins here.'),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Short paraphrase.'])
+    })
+
+    it('releases as soon as the marker completes across multiple streamed chunks', async () => {
+      const chunks: string[] = []
+      const events = [
+        toolStartEvent('t1'),
+        chatStreamEvent('r2', 'Short paraphrase.</vo'),
+        chatStreamEvent('r2', 'ice>Full detailed answer begins here.'),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Short paraphrase.'])
+    })
+
+    it('never forwards anything after the marker, even across later chunks', async () => {
+      const chunks: string[] = []
+      const events = [
+        toolStartEvent('t1'),
+        chatStreamEvent('r2', 'Short paraphrase.</voice>'),
+        chatStreamEvent('r2', 'More detail, sentence one. '),
+        chatStreamEvent('r2', 'Sentence two.'),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Short paraphrase.'])
+    })
+
+    it('applies to the pre-tool-call (no tool invoked) path too', async () => {
+      const chunks: string[] = []
+      const events = [
+        chatStreamEvent('r1', 'Short paraphrase.</voice>Full detailed answer.'),
+        chatEndEvent('r1', []),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Short paraphrase.'])
+    })
+
+    it('is a no-op when the marker never appears — unchanged from existing behavior', async () => {
+      const chunks: string[] = []
+      const events = [
+        toolStartEvent('t1'),
+        chatStreamEvent('r2', 'Just a normal answer. No marker here.'),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Just a normal answer.', 'No marker here.'])
+    })
+  })
 })

@@ -1,10 +1,12 @@
-import { AgentMessageActions, Announcement } from '../../../src/types/index.types.js'
+import { AgentMessageActions, Announcement } from '../../../../src/types/index.types.js'
 import {
   evaluateVoiceTrigger,
   extractVoiceQuestion,
   matchAnnouncementTrigger,
-  VOICE_OUTPUT_RULES
-} from '../../../src/agents/helpers/voiceDirectives.js'
+  VOICE_OUTPUT_RULES,
+  parseVoiceSection,
+  createVoiceChunkFilter
+} from '../../../../src/agents/helpers/voiceDirectives.js'
 
 function announcement(name: string): Announcement {
   return { name, body: 'placeholder body' } as Announcement
@@ -32,6 +34,19 @@ describe('VOICE_OUTPUT_RULES', () => {
 
   it('contains the regardless override so it wins over tool citation guidance', () => {
     expect(VOICE_OUTPUT_RULES.toLowerCase()).toContain('regardless')
+  })
+
+  it('tells the model to close the spoken paraphrase with a literal </voice> marker', () => {
+    expect(VOICE_OUTPUT_RULES).toContain('</voice>')
+  })
+
+  it('includes a worked example showing the marker in context, not just a described rule', () => {
+    expect(VOICE_OUTPUT_RULES.toLowerCase()).toContain('example')
+    expect(VOICE_OUTPUT_RULES).toMatch(/<voice>.*<\/voice>/s)
+  })
+
+  it('tells the model the full answer after the marker is unconstrained', () => {
+    expect(VOICE_OUTPUT_RULES.toLowerCase()).toMatch(/no constraints|any length/)
   })
 })
 
@@ -203,5 +218,82 @@ describe('matchAnnouncementTrigger', () => {
     const sponsors = announcement('sponsors')
     expect(matchAnnouncementTrigger('read the sponsors', [kudos, sponsors])).toBe(sponsors)
     expect(matchAnnouncementTrigger('read the kudos', [kudos, sponsors])).toBe(kudos)
+  })
+})
+
+describe('parseVoiceSection', () => {
+  it('splits a well-formed response into the spoken paraphrase and the chat text', () => {
+    const result = parseVoiceSection('<voice>Short version.</voice>Full detailed answer.')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('tolerates a missing opening tag, keyed only on the closing marker', () => {
+    const result = parseVoiceSection('Short version.</voice>Full detailed answer.')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('trims surrounding whitespace on both sides of the marker', () => {
+    const result = parseVoiceSection('<voice>  Short version.  </voice>\n\nFull detailed answer.\n')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('returns voiceText null and the full text unchanged when the marker is missing', () => {
+    const result = parseVoiceSection('Just one plain answer, no marker at all.')
+    expect(result).toEqual({ voiceText: null, chatText: 'Just one plain answer, no marker at all.' })
+  })
+
+  it('splits on the first closing marker when one appears more than once', () => {
+    const result = parseVoiceSection('<voice>Short.</voice>Detail mentions a literal </voice> string.')
+    expect(result).toEqual({ voiceText: 'Short.', chatText: 'Detail mentions a literal </voice> string.' })
+  })
+})
+
+describe('createVoiceChunkFilter', () => {
+  it('forwards every chunk unchanged when the marker never appears', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('This is the first sentence.')
+    filter(' This is the second.')
+
+    expect(spoken).toEqual(['This is the first sentence.', ' This is the second.'])
+  })
+
+  it('strips a leading <voice> tag from the first chunk', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('forwards only the portion before the marker, even when it lands mid-chunk', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.</voice>Full detailed answer begins here.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('discards every chunk after the one containing the marker', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.</voice>')
+    filter('Full detailed answer, sentence one.')
+    filter(' Sentence two.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('never calls onVoiceChunk for an empty remainder before the marker', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice></voice>Full detailed answer.')
+
+    expect(spoken).toEqual([])
   })
 })

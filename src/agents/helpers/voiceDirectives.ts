@@ -99,13 +99,87 @@ export function matchAnnouncementTrigger(questionText: string, announcements: An
  * System prompt addendum for agents whose output will be read aloud by a text-to-speech
  * system. Append this after all other prompt sections (including behaviorPolicy) so that
  * TTS constraints hard-override any conflicting style guidance above.
+ *
+ * Asks for a short spoken paraphrase first, closed by a literal `</voice>` marker, then
+ * the normal full-detail answer for posting to chat.
  */
 export const VOICE_OUTPUT_RULES = `
 
-**Your answer will be read aloud. Be brief — 1-2 sentences, 3 at absolute most.**
-- Plain spoken sentences only. No Markdown, bullets, headers, or asterisks.
+**Your reply has two parts, in this exact order:**
+1. A short spoken paraphrase — 1-2 sentences, 3 at absolute most — closed by a literal \`</voice>\` marker.
+2. Your full, normal answer, exactly as you'd otherwise write it for chat (any length, Markdown, citations, links — no constraints here).
+
+**The spoken part (before \`</voice>\`) must:**
+- Be plain spoken sentences only. No Markdown, bullets, headers, or asterisks.
 - Regardless of any citation guidance above: never include a URL, link, or raw ID. Cite sources by name in the sentence (e.g. "according to the transcript").
-- Don't narrate — skip "Let me check that" and similar; just answer.`
+- Not narrate — skip "Let me check that" and similar; just answer.
+- Be a paraphrase, not a verbatim prefix of the full answer below it.
+
+Example — question: "What's on the agenda for today?"
+<voice>Today covers the budget review and two breakout sessions.</voice>
+
+## Agenda
+- **10am** — Budget review
+- **11:30am** — Breakout sessions (see #breakouts for room assignments)
+- **1pm** — Wrap-up and Q&A
+
+Always include the \`</voice>\` marker, even for a short answer — never skip straight to the full answer.`
+
+// Exported so callers that stream live (streamAgentAndReportChunks, via getAgentStructuredResponse's
+// hardBreakMarker option) can release the voice section the instant it appears in the raw stream,
+// independent of parseVoiceSection/createVoiceChunkFilter's own (sentence-boundary-based) handling.
+export const VOICE_SECTION_END_MARKER = '</voice>'
+const VOICE_SECTION_START_MARKER = '<voice>'
+
+/**
+ * Splits a VOICE_OUTPUT_RULES-shaped response into its spoken paraphrase and its full chat
+ * text. Keyed only on the closing marker — a leading `<voice>` tag is stripped if present
+ * but never required, since the closing marker alone is enough to know where to cut.
+ *
+ * Returns `voiceText: null` (with `chatText` unchanged) when the marker is missing — there
+ * is no recovery here by design; callers should treat that as "use the full text as-is",
+ * the same behavior as before this feature existed.
+ */
+export function parseVoiceSection(fullText: string): { voiceText: string | null; chatText: string } {
+  const markerIndex = fullText.indexOf(VOICE_SECTION_END_MARKER)
+  if (markerIndex === -1) return { voiceText: null, chatText: fullText }
+
+  let voiceText = fullText.slice(0, markerIndex).trim()
+  if (voiceText.startsWith(VOICE_SECTION_START_MARKER)) {
+    voiceText = voiceText.slice(VOICE_SECTION_START_MARKER.length).trim()
+  }
+  const chatText = fullText.slice(markerIndex + VOICE_SECTION_END_MARKER.length).trim()
+  return { voiceText, chatText }
+}
+
+/**
+ * Wraps a live per-sentence onChunk callback (see streamAgentAndReportChunks) so only the
+ * spoken-paraphrase section ever reaches it: strips a leading `<voice>` tag from the first
+ * chunk if present, forwards text up to `</voice>` (which may land mid-chunk, since sentence
+ * boundaries don't know about the marker), then silently discards that chunk's remainder
+ * and every chunk after it. If `</voice>` never appears, every chunk is forwarded unchanged
+ * — the same "speak everything" behavior this feature existed before, not a new failure mode.
+ */
+export function createVoiceChunkFilter(onVoiceChunk: (text: string) => void): (chunk: string) => void {
+  let started = false
+  let ended = false
+  return (chunk: string) => {
+    if (ended) return
+    let text = chunk
+    if (!started) {
+      started = true
+      if (text.startsWith(VOICE_SECTION_START_MARKER)) text = text.slice(VOICE_SECTION_START_MARKER.length)
+    }
+    const markerIndex = text.indexOf(VOICE_SECTION_END_MARKER)
+    if (markerIndex === -1) {
+      if (text) onVoiceChunk(text)
+      return
+    }
+    ended = true
+    const before = text.slice(0, markerIndex)
+    if (before) onVoiceChunk(before)
+  }
+}
 
 /**
  * Standard evaluate result for voice-triggered agents.
