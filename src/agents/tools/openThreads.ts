@@ -1,5 +1,6 @@
 import { tool, type StructuredToolInterface } from '@langchain/core/tools'
 import { z } from 'zod'
+import logger from '../../config/logger.js'
 import Conversation from '../../models/conversation.model.js'
 import { findMessages } from '../../utils/messageVisibility.js'
 import getConversationHistory from '../helpers/getConversationHistory.js'
@@ -51,12 +52,14 @@ async function extractLiveOpenThreads(activeConversationId: string, recencyCutof
     },
     { sort: { createdAt: -1 }, limit: MAX_LIVE_THREAD_MESSAGES }
   )
+  // Nothing to extract from — skip the LLM call entirely
+  if (messages.length === 0) return NO_OPEN_THREADS
+
   const sortedMessages = messages.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0))
   const chatHistory = getConversationHistory(sortedMessages, { channels: ['chat'] })
-  const sharedChat =
-    formatMultiUserConversationHistory(chatHistory)
-      .map((m) => (m.role === 'assistant' ? `AI Assistant: ${m.content}` : m.content))
-      .join('\n') || 'No participant chat messages.'
+  const sharedChat = formatMultiUserConversationHistory(chatHistory)
+    .map((m) => (m.role === 'assistant' ? `AI Assistant: ${m.content}` : m.content))
+    .join('\n')
 
   const llm = await getModelChat(coreLLMPlatform, coreLLMModel, { maxTokens: 2000 })
   const extraction = await getChatPromptResponse(
@@ -131,7 +134,15 @@ export default function createOpenThreadsTools(options: OpenThreadsToolOptions):
       const cached = liveThreadsCache.get(activeConversationId)
       if (cached && cached.expiresAt > Date.now()) return cached.result
 
-      const result = await extractLiveOpenThreads(activeConversationId, recencyCutoff)
+      let result: ToolResult
+      try {
+        result = await extractLiveOpenThreads(activeConversationId, recencyCutoff)
+      } catch (err) {
+        // The extraction LLM call can fail on a malformed/non-JSON response (rare, but seen
+        // live) — degrade gracefully rather than failing the whole agent turn over it.
+        logger.warn(`openThreads: live extraction failed for conversation ${activeConversationId}: ${err}`)
+        return NO_OPEN_THREADS
+      }
       pruneExpiredLiveThreads()
       liveThreadsCache.set(activeConversationId, { expiresAt: Date.now() + LIVE_THREADS_CACHE_TTL_MS, result })
       return result

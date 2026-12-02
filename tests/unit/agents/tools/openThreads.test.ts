@@ -258,6 +258,21 @@ describe('list_open_threads live group-chat fallback', () => {
     )
   })
 
+  it('reports no open threads without calling the model when this chat has no messages at all', async () => {
+    const user = await createUser('Test User')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation({ name: 'Ongoing Chat' }, user, topic)
+
+    const [tool] = createOpenThreadsTools({
+      topicIds: [topic._id.toString()],
+      activeConversationId: conversation._id.toString()
+    })
+    const result = await tool.invoke({})
+
+    expect(result).toBe('No open threads are available yet.')
+    expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
   it('reports no open threads when the live fallback also finds nothing', async () => {
     const user = await createUser('Test User')
     const topic = await createPublicTopic()
@@ -344,6 +359,22 @@ describe('list_open_threads live group-chat fallback', () => {
       `[Prior Session — 2025-03-01 — id: ${pastConversation._id.toString()}] What is our actual budget ceiling?`
     )
     expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
+  it('degrades to no open threads, instead of throwing, when the extraction call fails', async () => {
+    const user = await createUser('Test User')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation({ name: 'Ongoing Chat' }, user, topic)
+    await seedChatMessages(conversation._id, ['Does anyone know our actual budget ceiling for this?'])
+    mockGetChatPromptResponse.mockRejectedValue(new Error('No tool calls found in the response'))
+
+    const [tool] = createOpenThreadsTools({
+      topicIds: [topic._id.toString()],
+      activeConversationId: conversation._id.toString()
+    })
+    const result = await tool.invoke({})
+
+    expect(result).toBe('No open threads are available yet.')
   })
 
   it('reuses a recent live extraction instead of calling the model again on the next tick', async () => {
