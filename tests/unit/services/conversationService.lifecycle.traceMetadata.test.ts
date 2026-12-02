@@ -30,7 +30,8 @@ jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   pingLLM: jest.fn(),
   getStructuredResponseChain: jest.fn(),
   getAgentStructuredResponse: jest.fn(),
-  extractToolCallTraceFromAgentResult: jest.fn()
+  extractToolCallTraceFromAgentResult: jest.fn(),
+  extractCompleteSentences: jest.fn()
 }))
 // socket.io is never initialized in this narrow unit-test context (no src/app.js
 // bootstrap), so the real websocketGateway crashes on getConnection(); doStopConversation
