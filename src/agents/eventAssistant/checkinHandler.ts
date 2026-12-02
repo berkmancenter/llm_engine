@@ -15,8 +15,16 @@ import transcript from '../helpers/transcript.js'
 import logger from '../../config/logger.js'
 import filterHallucinations from '../helpers/hallucinations.js'
 import { getChatPromptResponse } from '../helpers/llmChain.js'
+import { getModelChat, classificationLLMPlatform, classificationLLMModel } from '../helpers/getModelChat.js'
 import { getDmGoals } from '../../goals/loader.js'
-import { getEligibleGoals, composeSystemPrompt, getMinContributionMs } from '../helpers/promptComposer.js'
+import {
+  getEligibleGoals,
+  composeSystemPrompt,
+  getMinContributionMs,
+  filterAndSortGoalsByPriority,
+  buildGoalInstructions
+} from '../helpers/promptComposer.js'
+import { markCacheBoundary } from '../helpers/promptCaching.js'
 import config from '../../config/config.js'
 
 interface AgentLike {
@@ -83,7 +91,12 @@ async function evaluateEventCondition(
   if (!recentTranscript?.trim()) return { passed: false, detail: null }
 
   try {
-    const llm = await agentInstance.getLLM()
+    // A plain true/false fact-check against the transcript, no participant-facing text — the
+    // fast/cheap classification model (same pattern as eventQuestionHandler.ts's visual check)
+    // suits this better than the full agent model every other call here uses.
+    const platform = (agentInstance.agentConfig?.classificationPlatform as string | undefined) || classificationLLMPlatform
+    const model = (agentInstance.agentConfig?.classificationModel as string | undefined) || classificationLLMModel
+    const llm = await getModelChat(platform, model)
     return await getChatPromptResponse(
       llm,
       'You are evaluating whether a condition about a live event is currently true, based on the recent transcript. Return only JSON.',
@@ -189,13 +202,20 @@ Calibrate your language register to this participant's own messages — vocabula
 - Vary the goals you apply.
 - Every question is worth asking — never imply otherwise.`
 
-  return composeSystemPrompt(base, {
+  // goalsToPursue (and so activeGoals here) can differ slightly per participant — see
+  // filterGoalsByParticipantRequirements — which would otherwise break the exact byte-prefix
+  // match prompt caching needs for every participant's call. Composed without goals so the
+  // (larger, participant-independent) prefix up to here is always identical, then the
+  // goal-dependent section is appended after the cache breakpoint as its own, uncached tail.
+  const stablePrompt = composeSystemPrompt(base, {
     conversationContext,
     behaviorPolicy,
-    goals: activeGoals,
     channelType: 'dm',
     personalityName
   })
+
+  const goalSection = buildGoalInstructions(filterAndSortGoalsByPriority(activeGoals), 'dm')
+  return markCacheBoundary(stablePrompt, goalSection)
 }
 
 function getCheckinDmAnalysisSchema(activeGoals: ConversationGoal[]) {

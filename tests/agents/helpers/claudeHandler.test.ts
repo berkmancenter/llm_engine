@@ -1,9 +1,9 @@
 import {
   shouldUseClaudeFormat,
   buildBedrockClaudePayload,
-  transformPayloadForClaude,
-  CACHE_BREAKPOINT_MARKER
+  transformPayloadForClaude
 } from '../../../src/agents/helpers/claudeHandler.js'
+import { CACHE_BREAKPOINT_MARKER } from '../../../src/agents/helpers/promptCaching.js'
 
 describe('claudeHandler', () => {
   describe('shouldUseClaudeFormat', () => {
