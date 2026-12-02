@@ -18,7 +18,7 @@ import {
   EVENT_ASSISTANT_TOOL_USER_MANDATE,
   EVENT_ASSISTANT_SERIES_HISTORY_USER_CARVEOUT
 } from './buildEventAssistantToolSystemPrompt.js'
-import { VOICE_OUTPUT_RULES } from '../helpers/voiceDirectives.js' // used in no-tools path below
+import { VOICE_OUTPUT_RULES, parseVoiceSection, VOICE_SECTION_END_MARKER } from '../helpers/voiceDirectives.js'
 import { isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
 
 export enum QuestionClassification {
@@ -644,7 +644,13 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
       undefined,
       chatHistory,
       agentRecursionLimit,
-      { returnToolTrace: true, ...(options?.onChunk && { onChunk: options.onChunk }) }
+      {
+        returnToolTrace: true,
+        ...(options?.onChunk && {
+          onChunk: options.onChunk,
+          ...(options?.voiceOutput && { hardBreakMarker: VOICE_SECTION_END_MARKER })
+        })
+      }
     )) as { text: string; toolTrace: { invoked: boolean; calls: Array<{ name: string; args: unknown }> } }
     llmResponse = agentBundle.text
     const toolCalls = agentBundle.toolTrace.calls.length
@@ -672,6 +678,18 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
     const labeledQuestion =
       channelType === 'groupChat' && userMessage.pseudonym ? `(from ${userMessage.pseudonym}) ${question}` : question
     llmResponse = await getResponse.call(this, labeledQuestion, contextString, chatHistory, topic, noToolsSystemTemplate)
+  }
+
+  // The model's own answer, not re-derived here: a </voice> marker splits it into the short
+  // spoken paraphrase and the full chat answer in one generation (see VOICE_OUTPUT_RULES).
+  // A missing marker just means voiceText stays null — the existing full-text fallback in
+  // voiceAssistant.ts already covers that, by design; no recovery attempted here.
+  let voiceText: string | null = null
+  if (options?.voiceOutput) {
+    const parsed = parseVoiceSection(llmResponse)
+    if (!parsed.voiceText) logger.warn('eventAssistant.voiceOutput: no </voice> marker found in response')
+    voiceText = parsed.voiceText
+    llmResponse = parsed.chatText
   }
 
   let responseMessage = llmResponse
@@ -744,6 +762,7 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
     classification,
     promptType,
     topic,
+    voiceText,
     parent: parentMessageId
   }
 

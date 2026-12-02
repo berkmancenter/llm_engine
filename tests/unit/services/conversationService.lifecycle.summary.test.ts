@@ -19,7 +19,8 @@ jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   pingLLM: jest.fn(),
   getStructuredResponseChain: jest.fn(),
   getAgentStructuredResponse: jest.fn(),
-  extractToolCallTraceFromAgentResult: jest.fn()
+  extractToolCallTraceFromAgentResult: jest.fn(),
+  extractCompleteSentences: jest.fn()
 }))
 jest.unstable_mockModule('../src/websockets/websocketGateway.js', () => ({
   default: {
