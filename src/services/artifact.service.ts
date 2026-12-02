@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid'
 import Artifact from '../models/artifact.model/artifact.js'
 import ArtifactVersion from '../models/artifact.model/version.js'
 import { artifactKind, artifactTypes } from '../models/artifact.model/registry.js'
+import { CONCEPT_GRAPH_ARTIFACT } from '../models/artifact.model/conceptGraphArtifact.js'
 import Conversation from '../models/conversation.model.js'
 import Topic from '../models/topic.model.js'
 import ApiError from '../utils/ApiError.js'
@@ -59,7 +60,8 @@ interface ContainerSelector {
    sits under; a topic-scoped one only to the topic's owner. Read passcodes come off the
    container the artifact is actually scoped to, never the parent: a conversation artifact
    is readable by whoever holds that conversation's key, and giving the topic key that reach
-   would leak every conversation's artifacts to anyone holding it. */
+   would leak every conversation's artifacts to anyone holding it. The single, deliberate exception
+   is seriesCredentialsOpen: the topic key also reads that topic's event concept graphs, by id. */
 const resolveConversationContainer = async (conversationId: string): Promise<ArtifactContainer | null> => {
   if (!mongoose.Types.ObjectId.isValid(conversationId)) return null
   const conversation = await Conversation.findById(conversationId)
@@ -239,16 +241,77 @@ const findArtifact = async (artifactId: string) => {
   return Artifact.findOne({ _id: artifactId, isDeleted: { $ne: true } }).exec()
 }
 
+/*
+ * The one widening of the read rule: whoever may read a topic's series artifacts may also read the concept graphs
+ * of that topic's own events, by id. A series viewer opens an event's graph from the series page, holding only the
+ * series (topic) passcode, and the event's own passcode is a separate key they were never given.
+ *
+ * Deliberately narrow. All of these must hold, and nothing else is opened: the artifact is a ConceptGraphArtifact
+ * (never a document or any other kind), it is conversation-scoped, and its conversation still sits in the topic whose
+ * credentials were presented (a conversation moved to another topic is read with that topic's key, not this one's).
+ * The credentials are checked against the topic exactly as for a series artifact. It is read access only: writes
+ * never take a passcode, and lists (listArtifacts) are unchanged, so a client reaches an event graph by the
+ * `artifactId` its series' sessions give. Hidden messages are unaffected: an event graph is built from readable
+ * messages only.
+ */
+const seriesCredentialsOpen = async (artifact: IArtifact, container: ArtifactContainer, user, passcode?: string) => {
+  if (artifact.scope !== 'conversation' || artifact.__t !== CONCEPT_GRAPH_ARTIFACT) return false
+  const topicId = idOf(artifact.topic)
+  if (!topicId || topicId !== container.topicId) return false
+  const topicContainer = await resolveTopicContainer(topicId)
+  if (!topicContainer) return false
+  try {
+    authorizeArtifactRead(topicContainer, user, passcode)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/* A node's pointer back into the transcript (and any speaker label) is meant for the event's own audience. The series
+   key reaches a wider one, and the series graph itself carries no such pointer, so an event graph read through it
+   goes without them. */
+const withoutMessagePointers = (payload) => {
+  if (!payload || typeof payload !== 'object') return payload
+  const strip = (nodes) =>
+    Array.isArray(nodes)
+      ? nodes.map((node) => {
+          if (!node?.provenance) return node
+          const provenance = { ...node.provenance }
+          delete provenance.messageId
+          delete provenance.pseudonym
+          return { ...node, provenance }
+        })
+      : nodes
+  return {
+    ...payload,
+    concepts: strip(payload.concepts),
+    contributions: strip(payload.contributions),
+    originPrompts: strip(payload.originPrompts)
+  }
+}
+
+const redactedVersion = (version) => {
+  const json = typeof version?.toJSON === 'function' ? version.toJSON() : version
+  return { ...json, payload: withoutMessagePointers(json.payload) }
+}
+
 /* Loads an artifact and clears the read guard in one step. Every read path starts here, so
    none of them can forget the check, and all of them refuse identically for an artifact
-   that does not exist and one the caller may not see. */
+   that does not exist and one the caller may not see. `viaSeriesKey` is set when the only thing that
+   opened it was the series' credentials (see seriesCredentialsOpen). */
 const readableArtifact = async (artifactId: string, user, passcode?: string) => {
   const artifact = await findArtifact(artifactId)
   if (!artifact) throw new ApiError(httpStatus.FORBIDDEN, READ_REFUSAL)
   const container = await containerOf(artifact)
   if (!container) throw new ApiError(httpStatus.FORBIDDEN, READ_REFUSAL)
-  authorizeArtifactRead(container, user, passcode)
-  return artifact
+  try {
+    authorizeArtifactRead(container, user, passcode)
+    return { artifact, viaSeriesKey: false }
+  } catch (error) {
+    if (await seriesCredentialsOpen(artifact, container, user, passcode)) return { artifact, viaSeriesKey: true }
+    throw error
+  }
 }
 
 /* The content of one revision. `note` is optional: an agent revising an artifact live has
@@ -423,8 +486,8 @@ const getContainerPasscode = async ({ topicId, conversationId }: ContainerSelect
  * inlined so a client can render the set without a request per artifact.
  *
  * A topic listing includes its conversations' artifacts only for the topic owner and
- * administrators. A topic passcode never opens a conversation artifact (see
- * resolveConversationContainer), so the list must not return what the single read refuses.
+ * administrators. A topic passcode opens a conversation artifact only by id and only for an event concept graph (see
+ * seriesCredentialsOpen); a list stays as narrow as before, so it is never the way to enumerate event graphs.
  */
 const listArtifacts = async ({ topicId, conversationId }: ContainerSelector, user, passcode?: string) => {
   const container = await resolveContainer({ topicId, conversationId })
@@ -443,27 +506,34 @@ const listArtifacts = async ({ topicId, conversationId }: ContainerSelector, use
 
 /** One artifact at its latest version — the default read, per the API contract. */
 const getArtifact = async (artifactId: string, user, passcode?: string) => {
-  const artifact = await readableArtifact(artifactId, user, passcode)
-  return artifact.populate('currentVersion')
+  const { artifact, viaSeriesKey } = await readableArtifact(artifactId, user, passcode)
+  const populated = await artifact.populate('currentVersion')
+  if (!viaSeriesKey) return populated
+  /* A plain copy of the JSON the controller would send, typed as the document it stands in for. */
+  const json = populated.toJSON() as unknown as Record<string, unknown>
+  return (json.currentVersion
+    ? { ...json, currentVersion: redactedVersion(json.currentVersion) }
+    : json) as unknown as typeof populated
 }
 
 /** Every version of an artifact, newest first and paginated: the full saved history. */
 const listVersions = async (artifactId: string, user, passcode: string | undefined, options) => {
-  const artifact = await readableArtifact(artifactId, user, passcode)
-  return ArtifactVersion.paginate(
+  const { artifact, viaSeriesKey } = await readableArtifact(artifactId, user, passcode)
+  const page = await ArtifactVersion.paginate(
     { artifact: artifact._id },
     { ...options, sortBy: options?.sortBy ?? 'versionNumber:desc' }
   )
+  return viaSeriesKey ? ({ ...page, results: page.results.map(redactedVersion) } as unknown as typeof page) : page
 }
 
 /** One numbered version, for a client showing a specific point in an artifact's history. */
 const getVersion = async (artifactId: string, versionNumber: number, user, passcode?: string) => {
-  const artifact = await readableArtifact(artifactId, user, passcode)
+  const { artifact, viaSeriesKey } = await readableArtifact(artifactId, user, passcode)
   const version = await ArtifactVersion.findOne({ artifact: artifact._id, versionNumber }).exec()
   if (!version) {
     throw new ApiError(httpStatus.NOT_FOUND, `Artifact ${artifactId} has no version ${versionNumber}`)
   }
-  return version
+  return viaSeriesKey ? (redactedVersion(version) as unknown as typeof version) : version
 }
 
 /* The type (discriminator) of an artifact, for callers holding only its versions. Call it

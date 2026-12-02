@@ -1071,15 +1071,18 @@ export interface GraphConcept {
   id: string
   label: string
   /* One plain sentence saying what this concept means in this discussion, as the model wrote
-     it. Carried straight through from the extraction; the client doesn't render it today, but
-     concept folding (see services/conceptGraph/consolidate.ts) needs somewhere to append a
-     folded concept's own meaning so it survives losing its node. */
+     it. Carried straight through from the extraction. A concept folded into this one (see
+     services/conceptGraph/consolidate.ts) has its own gloss appended here as well, so a reader of
+     this node alone still sees it; the member's gloss on its own is kept in its
+     GraphFoldedConcept record. */
   gloss?: string
   /* Labels of concepts folded into this one because the graph outgrew CONCEPT_CAP
      (topicGraph.ts) — distinct from an ordinary cross-session synonym merge, which leaves no
      trace here since the two labels really were the same idea. A folded concept was a
      genuinely distinct idea, consolidated for space, so its label is kept so a reader can
-     still find it. */
+     still find it. Derived from ConceptGraphPayload.foldedConcepts where those exist (every
+     record whose `foldedInto` is this concept), kept so clients that predate the records still
+     list them; a version written before the records existed has only these labels. */
   foldedFrom?: string[]
   /* Every conversation this concept came up in: the de-duplicated, order-preserving union of
      the conversations behind it, kept through same-label merges and CONCEPT_CAP folds.
@@ -1138,6 +1141,34 @@ export interface ConceptGraphPayload {
      series (topic) refinement, which is the only graph that draws on more than one
      conversation; a single-conversation graph omits it. */
   sessions?: GraphSession[]
+  /* Every concept folded away to keep the graph (series or event) within CONCEPT_CAP, one record each.
+     Absent when nothing has been folded, and on versions written before folds were recorded. */
+  foldedConcepts?: GraphFoldedConcept[]
+}
+
+/* A concept folded into another because the series or event graph outgrew CONCEPT_CAP
+   (services/conceptGraph/topicGraph.ts). Kept beside `concepts` rather than in it, so a client
+   that knows nothing about folds still draws only the capped surface.
+
+   Carries no provenance on purpose: only conversation ids, which are safe to show every reader.
+   Every string here (label, gloss) is one the concept already had before it was folded, and was
+   screened then; nothing is written for the fold itself. */
+export interface GraphFoldedConcept {
+  /* Derived from the label like a concept's id, and unique across every node array. */
+  id: string
+  label: string
+  /* Id of the surface concept this was folded into. Always a top-level concept: when that
+     survivor is itself folded later, every record pointing at it is re-pointed to the new one. */
+  foldedInto: string
+  gloss?: string
+  conversationIds?: string[]
+  /* Ids of contributions that named this concept before the fold re-pointed them at
+     `foldedInto`. Only contributions still in the payload: one the fold collapsed onto a single
+     concept, or merged into an identical edge, is gone and is not listed. */
+  contributions?: string[]
+  /* Set when the deterministic fallback made this fold, rather than the model judging the two
+     concepts related. */
+  forced?: boolean
 }
 
 /* One conversation (session) behind a concept graph. Only fields safe to show every reader
@@ -1150,6 +1181,9 @@ export interface GraphSession {
   title?: string
   /* ISO 8601 start of the event (scheduled time when it never started). Omitted when unknown. */
   date?: string
+  /* Id of this event's own concept graph artifact. Omitted when the event has none (too little content,
+     nothing survived assembly) and on series versions written before event graphs were linked. */
+  artifactId?: string
 }
 
 /**

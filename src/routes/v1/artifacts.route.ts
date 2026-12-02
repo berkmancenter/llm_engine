@@ -246,10 +246,14 @@ router.route('/').get(auth('listArtifacts'), validate(artifactValidation.listArt
  *       appends a new version to the existing graph rather than replacing it or creating a
  *       duplicate, so both extractions stay readable and comparable.
  *
- *       An ordinary re-run of a topic still folds the graph's current version in as a source,
- *       which means a concept already folded away by the size cap stays folded even after
- *       raising it. `reset` (topicId only) skips that: it recomputes the whole series from its
- *       raw transcripts alone, ignoring the current graph entirely. It still only ever appends
+ *       A topic graph holds at most CONCEPT_CAP (24) concepts in every version: past that,
+ *       concepts are folded into related ones, and each folded concept is kept in the
+ *       payload's `foldedConcepts` under the concept it was folded into. An ordinary re-run of
+ *       a topic still folds the graph's current version in as a source, and re-applies every
+ *       fold it holds, which means a concept already folded away by the size cap stays folded
+ *       even after raising it, or after a later event extracts it again. `reset` (topicId
+ *       only) skips that: it recomputes the whole series from its raw transcripts alone,
+ *       ignoring the current graph entirely, so every fold is made afresh. It still only ever appends
  *       a new version, so the pre-reset graph is never lost — it's just no longer what the new
  *       one was built from. Costs a full backfill every time, so this is an operator escape
  *       hatch, not something to reach for routinely.
@@ -420,7 +424,12 @@ router
  *           example: '6750a665664156091cdf5a31'
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'
@@ -522,7 +531,12 @@ router
  *           example: '6750a665664156091cdf5a31'
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'
@@ -604,7 +618,12 @@ router
  *           example: 2
  *       - name: artifactPasscode
  *         in: query
- *         description: Required unless the caller owns the container or is an administrator
+ *         description: >-
+ *           Required unless the caller owns the container or is an administrator. For a
+ *           conversation-scoped ConceptGraphArtifact, the passcode of its topic (the series')
+ *           is also accepted, so a series viewer can open an event's graph by the
+ *           `artifactId` in the series' `sessions`; the response then omits `messageId` and
+ *           `pseudonym` from every node.
  *         schema:
  *           type: string
  *           example: 'Xk3fA9dQ'

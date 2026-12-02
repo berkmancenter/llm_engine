@@ -1,4 +1,5 @@
-import { formatPollLine, interleaveSources } from '../../../../src/services/conceptGraph/index.js'
+import { jest } from '@jest/globals'
+import { extractWithRetry, formatPollLine, interleaveSources } from '../../../../src/services/conceptGraph/index.js'
 
 describe('formatPollLine', () => {
   it('states participation as a fraction of a trustworthy attendee count', () => {
@@ -76,5 +77,71 @@ describe('interleaveSources', () => {
     ])
 
     expect(polls).toEqual([{ tag: 'p1', pollId: 'p-a', question: 'Does it scale?' }])
+  })
+})
+
+describe('extractWithRetry', () => {
+  const ok = { concepts: [{ label: 'A' }], contributions: [], originPrompts: [] }
+  const empty = { concepts: [], contributions: [], originPrompts: [] }
+
+  it('returns the first answer without a retry when it is usable', async () => {
+    const stats = { retries: 0, skipped: 0 }
+    const extract = jest.fn<() => Promise<typeof ok>>().mockResolvedValue(ok)
+    expect(
+      await extractWithRetry(extract, 'chunk 0', () => {
+        stats.retries += 1
+      })
+    ).toBe(ok)
+    expect(extract).toHaveBeenCalledTimes(1)
+    expect(stats.retries).toBe(0)
+  })
+
+  it('retries once after a parse error and counts the retry', async () => {
+    const stats = { retries: 0, skipped: 0 }
+    const extract = jest
+      .fn<() => Promise<typeof ok>>()
+      .mockRejectedValueOnce(new Error('No tool calls found, not parseable as JSON'))
+      .mockResolvedValueOnce(ok)
+    expect(
+      await extractWithRetry(extract, 'chunk 0', () => {
+        stats.retries += 1
+      })
+    ).toBe(ok)
+    expect(extract).toHaveBeenCalledTimes(2)
+    expect(stats.retries).toBe(1)
+  })
+
+  it('retries once after an empty answer', async () => {
+    const stats = { retries: 0, skipped: 0 }
+    const extract = jest.fn<() => Promise<typeof ok>>().mockResolvedValueOnce(empty).mockResolvedValueOnce(ok)
+    expect(
+      await extractWithRetry(extract, 'chunk 0', () => {
+        stats.retries += 1
+      })
+    ).toBe(ok)
+    expect(stats.retries).toBe(1)
+  })
+
+  it('rethrows after a second failure so the caller can log and skip, never a third attempt', async () => {
+    const stats = { retries: 0, skipped: 0 }
+    const extract = jest.fn<() => Promise<typeof ok>>().mockRejectedValue(new Error('bad json'))
+    await expect(
+      extractWithRetry(extract, 'chunk 0', () => {
+        stats.retries += 1
+      })
+    ).rejects.toThrow('bad json')
+    expect(extract).toHaveBeenCalledTimes(2)
+    expect(stats.retries).toBe(1)
+  })
+
+  it('accepts an answer that is empty twice as a genuinely empty chunk', async () => {
+    const stats = { retries: 0, skipped: 0 }
+    const extract = jest.fn<() => Promise<typeof empty>>().mockResolvedValue(empty)
+    expect(
+      await extractWithRetry(extract, 'chunk 0', () => {
+        stats.retries += 1
+      })
+    ).toBe(empty)
+    expect(extract).toHaveBeenCalledTimes(2)
   })
 })

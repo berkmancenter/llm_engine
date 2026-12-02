@@ -20,13 +20,21 @@ import { ExtractionResult } from './assemble.js'
    most likely to touch — so the list is capped by degree rather than truncated by age. */
 export const KNOWN_CONCEPT_LIMIT = 60
 
-/* How large the series graph itself is allowed to grow before consolidate.ts folds its
-   least-connected concepts into more central ones. Deliberately conservative to start:
-   there's no usage data yet to calibrate against, and it's easier to raise this once a real
-   long-running series approaches it than to have let an unreadable graph accumulate first.
-   Below KNOWN_CONCEPT_LIMIT for now as a result — once real graphs approach this cap, revisit
-   both together. */
+/* The most concepts a stored series graph version may hold. A hard limit: consolidate.ts'
+   foldToCap folds concepts into related ones until the graph is within it, and every version
+   refineTopicGraph writes is. Deliberately conservative to start: there's no usage data yet to
+   calibrate against, and it's easier to raise this once a real long-running series approaches
+   it than to have let an unreadable graph accumulate first. Below KNOWN_CONCEPT_LIMIT for now
+   as a result — once real graphs approach this cap, revisit both together. */
 export const CONCEPT_CAP = 24
+
+/* How many times foldToCap asks the model for folds before the deterministic fallback makes
+   the rest. Each round costs a call; a model that keeps declining should not hold up a version. */
+export const MAX_FOLD_ROUNDS = 3
+
+/* How many concepts one survivor should hold folded under it. Soft: it shapes the prompt, is
+   logged when exceeded and weighs against a survivor in the fallback, but never fails a fold. */
+export const SOFT_MEMBER_CAP = 5
 
 /*
  * The concepts a series has already established, most connected first.
@@ -58,6 +66,9 @@ export const knownConceptLabels = (payload?: ConceptGraphPayload): string[] => {
  * Provenance is carried through deliberately. Ids are not: they are derived from canonical
  * content on the way back out, so a concept that survives the merge is assigned the same id
  * it already had, and versions stay diffable.
+ *
+ * Folded concept records come along too, with `foldedInto` read back as the survivor's label,
+ * which is what lets assembly re-apply every fold the stored graph already made.
  */
 export const payloadToExtraction = (payload: ConceptGraphPayload): ExtractionResult => {
   const labelById = new Map(payload.concepts.map((c) => [c.id, c.label]))
@@ -84,8 +95,34 @@ export const payloadToExtraction = (payload: ConceptGraphPayload): ExtractionRes
          it is left behind rather than re-entered half-formed. In practice this only fires on
          a graph written before some concept was dropped by a later safety pass. */
       .filter((k) => k.concepts.length > 0),
-    originPrompts: payload.originPrompts.map((p) => ({ text: p.text, provenance: p.provenance }))
+    originPrompts: payload.originPrompts.map((p) => ({ text: p.text, provenance: p.provenance })),
+    ...(payload.foldedConcepts?.length && {
+      foldedConcepts: payload.foldedConcepts
+        .filter((f) => labelById.has(f.foldedInto))
+        .map((f) => ({
+          label: f.label,
+          foldedInto: labelById.get(f.foldedInto)!,
+          gloss: f.gloss,
+          conversationIds: f.conversationIds,
+          contributions: f.contributions,
+          forced: f.forced
+        }))
+    })
   }
+}
+
+/* Every label a stored graph has folded away: its records' labels, plus `foldedFrom` for a
+   version written before the records existed. A later event that extracts one of these again
+   is re-folded by assembly, so alias resolution must not see it as a free-standing concept —
+   otherwise it could alias the label onto some other concept and pull that one into the fold. */
+export const foldedLabels = (payload?: ConceptGraphPayload): string[] => {
+  if (!payload) return []
+  return [
+    ...new Set([
+      ...(payload.foldedConcepts ?? []).map((f) => f.label),
+      ...(payload.concepts ?? []).flatMap((c) => c.foldedFrom ?? [])
+    ])
+  ]
 }
 
 /* Every conversation a payload draws on, in first-seen order: the sessions its concepts list
@@ -236,9 +273,12 @@ export const resolveConceptAliases = async (llm, labels: string[], topicId?: str
 export default {
   payloadToExtraction,
   payloadConversationIds,
+  foldedLabels,
   buildSessions,
   resolveConceptAliases,
   knownConceptLabels,
   KNOWN_CONCEPT_LIMIT,
-  CONCEPT_CAP
+  CONCEPT_CAP,
+  MAX_FOLD_ROUNDS,
+  SOFT_MEMBER_CAP
 }

@@ -1,6 +1,7 @@
 import {
   buildSessions,
   CONCEPT_CAP,
+  foldedLabels,
   knownConceptLabels,
   payloadConversationIds,
   payloadToExtraction,
@@ -303,5 +304,60 @@ describe('CONCEPT_CAP', () => {
      too crowded to read). Changing it is a conscious decision: update this test with it. */
   it('is 24', () => {
     expect(CONCEPT_CAP).toBe(24)
+  })
+})
+
+describe('folded concepts through a stored graph', () => {
+  const stored = (): ConceptGraphPayload => ({
+    concepts: [
+      { id: 'c-trust-registry', label: 'Trust Registry', foldedFrom: ['Revocation Latency', 'Older Fold'] },
+      { id: 'c-verifier', label: 'Verifier' }
+    ],
+    contributions: [{ id: 'k1', kind: 'checked by', concepts: ['c-trust-registry', 'c-verifier'] }],
+    originPrompts: [],
+    foldedConcepts: [
+      {
+        id: 'c-revocation-latency',
+        label: 'Revocation Latency',
+        foldedInto: 'c-trust-registry',
+        gloss: 'How quickly revocation takes effect.',
+        conversationIds: ['conv2'],
+        contributions: ['k1'],
+        forced: true
+      }
+    ]
+  })
+
+  it('reads a record back with its survivor named by label', () => {
+    expect(payloadToExtraction(stored()).foldedConcepts).toEqual([
+      {
+        label: 'Revocation Latency',
+        foldedInto: 'Trust Registry',
+        gloss: 'How quickly revocation takes effect.',
+        conversationIds: ['conv2'],
+        contributions: ['k1'],
+        forced: true
+      }
+    ])
+  })
+
+  it('reads back a payload without records, as written before them, unchanged', () => {
+    const { foldedConcepts, ...legacy } = stored()
+
+    expect(foldedConcepts).toBeDefined()
+    expect(payloadToExtraction(legacy)).not.toHaveProperty('foldedConcepts')
+  })
+
+  it('round-trips a record through a merge unchanged, without appending its gloss again', () => {
+    const once = assembleGraph([payloadToExtraction(stored())], safety).payload
+    const twice = assembleGraph([payloadToExtraction(once)], safety).payload
+
+    expect(twice).toEqual(once)
+    expect(once.foldedConcepts).toEqual(stored().foldedConcepts)
+  })
+
+  it('lists every folded label, from records and from foldedFrom', () => {
+    expect(foldedLabels(stored()).sort()).toEqual(['Older Fold', 'Revocation Latency'])
+    expect(foldedLabels(undefined)).toEqual([])
   })
 })

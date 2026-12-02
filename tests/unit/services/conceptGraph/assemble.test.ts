@@ -1,4 +1,5 @@
 import { assembleGraph, ExtractionResult } from '../../../../src/services/conceptGraph/assemble.js'
+import { payloadToExtraction } from '../../../../src/services/conceptGraph/topicGraph.js'
 import { artifactKind } from '../../../../src/models/artifact.model/registry.js'
 import { CONCEPT_GRAPH_ARTIFACT } from '../../../../src/models/artifact.model/conceptGraphArtifact.js'
 
@@ -465,8 +466,144 @@ describe('folding, for a graph that has outgrown CONCEPT_CAP', () => {
       { foldedGroups: [['Trust Registry', 'Registry Interop']] }
     )
 
+    // Kept as before: dropped, statement and all, but counted as a collapse so the loss shows.
     expect(payload.contributions).toHaveLength(0)
     expect(report.droppedContributions).toBe(1)
+    expect(report.collapsedContributions).toBe(1)
+  })
+
+  it('counts a contribution a fold turns into a duplicate edge, and the statement it takes', () => {
+    const { payload, report } = assembleGraph(
+      [
+        result({
+          concepts: [{ label: 'Trust Registry' }, { label: 'Ledger' }, { label: 'Verifier' }],
+          contributions: [
+            { kind: 'checked by', concepts: ['Trust Registry', 'Verifier'], statement: 'One.' },
+            { kind: 'checked by', concepts: ['Ledger', 'Verifier'], statement: 'Two.' }
+          ]
+        })
+      ],
+      safety,
+      { foldedGroups: [['Trust Registry', 'Ledger']] }
+    )
+
+    expect(payload.contributions).toHaveLength(1)
+    expect(report.duplicateContributions).toBe(1)
+    expect(report.collapsedStatements).toBe(1)
+    // The dropped contribution is not referenced by the record.
+    expect(payload.foldedConcepts![0].contributions).toBeUndefined()
+  })
+
+  it('writes a record for each folded member, pointing at its survivor', () => {
+    const { payload } = assembleGraph(across, safety, {
+      conversationId: 'conv1',
+      foldedGroups: [['Trust Registry', 'Revocation Latency']]
+    })
+
+    const registry = payload.concepts.find((c) => c.label === 'Trust Registry')!
+    const slows = payload.contributions.find((k) => k.kind === 'slows')!
+    expect(payload.foldedConcepts).toEqual([
+      {
+        id: 'c-revocation-latency',
+        label: 'Revocation Latency',
+        foldedInto: registry.id,
+        gloss: 'How quickly revocation takes effect.',
+        conversationIds: ['conv1'],
+        contributions: [slows.id]
+      }
+    ])
+    expect(artifactKind(CONCEPT_GRAPH_ARTIFACT)!.payloadSchema.validate(payload).error).toBeUndefined()
+  })
+
+  it('marks folds made with `forced` as the fallback’s', () => {
+    const { payload, report } = assembleGraph(across, safety, {
+      foldedGroups: [['Trust Registry', 'Revocation Latency']],
+      forced: true
+    })
+
+    expect(payload.foldedConcepts![0].forced).toBe(true)
+    expect(report.forcedFolds).toBe(1)
+  })
+
+  it('keeps nested fold history when a survivor is itself folded later', () => {
+    // First version: Revocation Latency folded into Trust Registry.
+    const first = assembleGraph(
+      [
+        result({
+          concepts: [
+            { label: 'Trust Registry', gloss: 'Registry meaning.' },
+            { label: 'Revocation Latency', gloss: 'Latency meaning.' },
+            { label: 'Governance', gloss: 'Governance meaning.' },
+            { label: 'Verifier' }
+          ],
+          contributions: [
+            { kind: 'checked by', concepts: ['Trust Registry', 'Verifier'] },
+            { kind: 'slows', concepts: ['Revocation Latency', 'Verifier'] },
+            { kind: 'oversees', concepts: ['Governance', 'Verifier'] }
+          ]
+        })
+      ],
+      safety,
+      { foldedGroups: [['Trust Registry', 'Revocation Latency']] }
+    ).payload
+
+    // Second version: Trust Registry itself folded into Governance.
+    const { payload } = assembleGraph([payloadToExtraction(first)], safety, {
+      foldedGroups: [['Governance', 'Trust Registry']]
+    })
+
+    const governance = payload.concepts.find((c) => c.label === 'Governance')!
+    expect(payload.concepts.map((c) => c.label).sort()).toEqual(['Governance', 'Verifier'])
+    expect(governance.foldedFrom).toEqual(expect.arrayContaining(['Trust Registry', 'Revocation Latency']))
+    // Flat: both records point straight at the surface concept.
+    const records = Object.fromEntries(payload.foldedConcepts!.map((f) => [f.label, f]))
+    expect(records['Trust Registry'].foldedInto).toBe(governance.id)
+    expect(records['Revocation Latency'].foldedInto).toBe(governance.id)
+    // Each keeps its own gloss and its own contributions, not the other's.
+    expect(records['Trust Registry'].gloss).toBe('Registry meaning.')
+    expect(records['Revocation Latency'].gloss).toBe('Latency meaning.')
+    const slows = payload.contributions.find((k) => k.kind === 'slows')!
+    const checked = payload.contributions.find((k) => k.kind === 'checked by')!
+    expect(records['Revocation Latency'].contributions).toEqual([slows.id])
+    expect(records['Trust Registry'].contributions).toEqual([checked.id])
+    expect(artifactKind(CONCEPT_GRAPH_ARTIFACT)!.payloadSchema.validate(payload).error).toBeUndefined()
+  })
+
+  it('re-folds a concept a later event extracts again into its stored survivor, without counting a new fold', () => {
+    const first = assembleGraph(across, safety, { foldedGroups: [['Trust Registry', 'Revocation Latency']] }).payload
+    const later = result({
+      concepts: [{ label: 'Revocation Latency', gloss: 'A new wording.' }, { label: 'Wallet' }],
+      contributions: [{ kind: 'delays', concepts: ['Revocation Latency', 'Wallet'] }]
+    })
+
+    const { payload, report } = assembleGraph([payloadToExtraction(first), later], safety)
+
+    const registry = payload.concepts.find((c) => c.label === 'Trust Registry')!
+    expect(payload.concepts.map((c) => c.label)).not.toContain('Revocation Latency')
+    expect(report.foldedConcepts).toBe(0)
+    const record = payload.foldedConcepts!.find((f) => f.label === 'Revocation Latency')!
+    expect(record.foldedInto).toBe(registry.id)
+    // The stored record's gloss wins; the new contribution is listed against it.
+    expect(record.gloss).toBe('How quickly revocation takes effect.')
+    const delays = payload.contributions.find((k) => k.kind === 'delays')!
+    expect(delays.concepts).toContain(registry.id)
+    expect(record.contributions).toContain(delays.id)
+  })
+
+  it('re-folds against foldedFrom alone, for a version written before fold records existed', () => {
+    const legacy = result({
+      concepts: [{ label: 'Trust Registry', foldedFrom: ['Revocation Latency'] }, { label: 'Verifier' }]
+    })
+    const later = result({
+      concepts: [{ label: 'Revocation Latency' }, { label: 'Wallet' }],
+      contributions: [{ kind: 'delays', concepts: ['Revocation Latency', 'Wallet'] }]
+    })
+
+    const { payload, report } = assembleGraph([legacy, later], safety)
+
+    expect(payload.concepts.map((c) => c.label)).not.toContain('Revocation Latency')
+    expect(report.foldedConcepts).toBe(0)
+    expect(payload.foldedConcepts!.map((f) => f.label)).toEqual(['Revocation Latency'])
   })
 
   it('keeps a folded-in concept’s gloss recorded across a later refinement that folds nothing new', () => {
