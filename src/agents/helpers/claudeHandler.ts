@@ -1,3 +1,5 @@
+import { CACHE_BREAKPOINT_MARKER } from './promptCaching.js'
+
 // Helper to determine if Bedrock Claude format should be used
 export function shouldUseClaudeFormat(model: string | undefined, platform: string | undefined): boolean {
   if (platform && typeof platform === 'string') {
@@ -18,14 +20,6 @@ export function shouldUseClaudeFormat(model: string | undefined, platform: strin
   }
   return false
 }
-
-// Marker prompt-builders insert at the boundary between stable (cacheable) and volatile
-// content in a composed system-prompt string. transformPayloadForClaude splits on this
-// marker (removing it) and emits a 2-block `system` array with cache_control on the
-// stable block — see docs/investigations/prompt-caching-bedrock.md for why the split
-// happens here rather than earlier in the LangChain message pipeline. A system prompt
-// without the marker is sent as a single string, unchanged from prior behavior.
-export const CACHE_BREAKPOINT_MARKER = '\n\n<!-- prompt-cache-breakpoint -->\n\n'
 
 interface ClaudeSystemBlock {
   type: 'text'

@@ -1,5 +1,5 @@
 import { buildEventHistoryToolsPrompt } from '../tools/eventHistory.js'
-import { CACHE_BREAKPOINT_MARKER } from '../helpers/claudeHandler.js'
+import { markCacheBoundary } from '../helpers/promptCaching.js'
 import { VOICE_OUTPUT_RULES } from '../helpers/voiceDirectives.js'
 
 /**
@@ -101,16 +101,14 @@ export async function buildEventAssistantToolSystemPrompt(
     .filter(Boolean)
     .join('\n\n')
 
-  // Everything above this point is stable per conversation (same behaviorPolicy, tools,
-  // and topic across turns); the Context block below is rebuilt from the live transcript
-  // and RAG results on every call. CACHE_BREAKPOINT_MARKER marks that boundary for
-  // claudeHandler.ts's transformPayloadForClaude, which splits on it and caches only the
-  // stable side — see docs/investigations/prompt-caching-bedrock.md.
-  return `${systemTemplate}${ruleBlocks ? `\n\n${ruleBlocks}` : ''}${voiceOutput ? VOICE_OUTPUT_RULES : ''}
+  // Everything in `stable` is the same per conversation (same behaviorPolicy, tools, and
+  // topic across turns); `volatile` is rebuilt from the live transcript and RAG results on
+  // every call — see docs/investigations/prompt-caching-bedrock.md.
+  const stable = `${systemTemplate}${ruleBlocks ? `\n\n${ruleBlocks}` : ''}${voiceOutput ? VOICE_OUTPUT_RULES : ''}
 
 ## Event topic:
-${topic}
-${CACHE_BREAKPOINT_MARKER}
-## Context:
+${topic}`
+  const volatile = `## Context:
 ${contextString}`
+  return markCacheBoundary(stable, volatile)
 }

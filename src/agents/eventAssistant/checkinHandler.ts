@@ -24,7 +24,7 @@ import {
   filterAndSortGoalsByPriority,
   buildGoalInstructions
 } from '../helpers/promptComposer.js'
-import { CACHE_BREAKPOINT_MARKER } from '../helpers/claudeHandler.js'
+import { markCacheBoundary } from '../helpers/promptCaching.js'
 import config from '../../config/config.js'
 
 interface AgentLike {
@@ -215,7 +215,7 @@ Calibrate your language register to this participant's own messages — vocabula
   })
 
   const goalSection = buildGoalInstructions(filterAndSortGoalsByPriority(activeGoals), 'dm')
-  return goalSection ? `${stablePrompt}${CACHE_BREAKPOINT_MARKER}${goalSection}` : stablePrompt
+  return markCacheBoundary(stablePrompt, goalSection)
 }
 
 function getCheckinDmAnalysisSchema(activeGoals: ConversationGoal[]) {

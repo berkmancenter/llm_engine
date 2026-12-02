@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import logger from '../../config/logger.js'
 import rag from './rag.js'
+import { resolveCacheBoundary } from './promptCaching.js'
 
 const RESPONSE_PLACEHOLDER = '(user sent an empty message)'
 
@@ -462,7 +463,7 @@ async function getChatPromptResponse(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const messages: any[] = [
-    ['system', systemTemplate],
+    ['system', resolveCacheBoundary(systemTemplate, llm)],
     new MessagesPlaceholder({ variableName: 'chatHistory', optional: true }),
     ['user', userTemplate]
   ]
@@ -726,7 +727,7 @@ ${parser.getFormatInstructions()}`
   const agent = createAgent({
     model: llm,
     tools,
-    systemPrompt: new SystemMessage(finalSystemPrompt)
+    systemPrompt: new SystemMessage(resolveCacheBoundary(finalSystemPrompt, llm))
   })
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
