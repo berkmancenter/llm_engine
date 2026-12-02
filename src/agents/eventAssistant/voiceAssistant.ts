@@ -9,7 +9,8 @@ import {
   extractVoiceQuestion,
   evaluateVoiceTrigger,
   matchAnnouncementTrigger,
-  createVoiceChunkFilter
+  createVoiceChunkFilter,
+  boundVoiceText
 } from '../helpers/voiceDirectives.js'
 import websocketGateway from '../../websockets/websocketGateway.js'
 import { currentGroupChannelName } from '../helpers/groupChatChannel.js'
@@ -208,11 +209,19 @@ export default verify({
         // fallback that answer is silently dropped from the transcript/TTS stream (it's still
         // posted to chat below either way). voiceText (the already-parsed paraphrase) is
         // preferred over the full chat text when present; falls back to the full text only
-        // when no </voice> marker was found at all (see parseVoiceSection).
+        // when no </voice> marker was found at all (see parseVoiceSection) — boundVoiceText
+        // keeps that fallback from reading an entire unbounded chat answer aloud.
         if (!chunkStreamed) {
           const fallbackText = responses[0]?.voiceText ?? responses[0]?.message?.text
           if (fallbackText) {
-            await broadcastChunk(conversationId, transcriptChannel.name, requestId, fallbackText, false, 'fallback chunk')
+            await broadcastChunk(
+              conversationId,
+              transcriptChannel.name,
+              requestId,
+              boundVoiceText(fallbackText),
+              false,
+              'fallback chunk'
+            )
           }
         }
       } finally {

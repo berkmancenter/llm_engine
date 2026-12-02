@@ -5,7 +5,8 @@ import {
   matchAnnouncementTrigger,
   VOICE_OUTPUT_RULES,
   parseVoiceSection,
-  createVoiceChunkFilter
+  createVoiceChunkFilter,
+  boundVoiceText
 } from '../../../../src/agents/helpers/voiceDirectives.js'
 
 function announcement(name: string): Announcement {
@@ -295,5 +296,53 @@ describe('createVoiceChunkFilter', () => {
     filter('<voice></voice>Full detailed answer.')
 
     expect(spoken).toEqual([])
+  })
+
+  // Regression coverage for a real failure: when the model never produces </voice> at all, the
+  // designed fallback ("speak everything") used to mean reading an entire, unbounded chat
+  // answer aloud — confirmed live. These pin down that the budget actually stops it.
+  describe('when no </voice> marker is ever found (the degraded "speak everything" case)', () => {
+    it('stops forwarding once the budget is spent, across many separate calls', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      // A long sentence each, no marker anywhere — simulates an entire multi-sentence chat
+      // answer streaming in with no </voice> to cut it off.
+      const sentence = 'This is one reasonably long sentence of a much longer eventual answer.'
+      for (let i = 0; i < 10; i++) filter(`${sentence} `)
+
+      const totalSpoken = spoken.join('').length
+      expect(totalSpoken).toBeLessThan(sentence.length * 10)
+      expect(totalSpoken).toBeGreaterThan(0)
+      // Never cut mid-sentence: every forwarded piece is one of the whole repeated sentences.
+      spoken.forEach((piece) => expect(piece.trim()).toBe(sentence))
+    })
+
+    it('still forwards a single very long piece in full rather than producing nothing', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      const veryLong = `${'A'.repeat(500)}.`
+      filter(veryLong)
+
+      expect(spoken).toEqual([veryLong])
+    })
+  })
+})
+
+describe('boundVoiceText', () => {
+  it('leaves short text unchanged', () => {
+    expect(boundVoiceText('Lunch is at noon.')).toBe('Lunch is at noon.')
+  })
+
+  it('bounds a long, unbounded fallback answer to whole sentences within the budget', () => {
+    const sentence = 'This is one reasonably long sentence of a much longer eventual answer.'
+    const longAnswer = Array(10).fill(sentence).join(' ')
+
+    const bounded = boundVoiceText(longAnswer)
+
+    expect(bounded.length).toBeLessThan(longAnswer.length)
+    expect(bounded.length).toBeGreaterThan(0)
+    expect(longAnswer).toContain(bounded.split(' ').slice(0, 5).join(' '))
   })
 })

@@ -13,7 +13,8 @@ const mockGetBackgroundContextForQuestion = jest.fn<(...args: any[]) => Promise<
 
 jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   getAgentStructuredResponse: mockGetAgentStructuredResponse,
-  getChatPromptResponse: jest.fn()
+  getChatPromptResponse: jest.fn(),
+  extractCompleteSentences: jest.fn()
 }))
 
 jest.unstable_mockModule('../src/agents/tools/resourceSearch.js', () => ({

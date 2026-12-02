@@ -3,6 +3,7 @@ import { AgentMessageActions } from '../../types/index.types.js'
 import type { Announcement, IMessage } from '../../types/index.types.js'
 import { extractMessageText } from './slashCommandParser.js'
 import { matchBotMention, normalizeBotMention } from './intentChecks.js'
+import { extractCompleteSentences } from './llmChain.js'
 
 // Same threshold convention as matchBotMention in intentChecks.ts.
 const ANNOUNCEMENT_NAME_MATCH_THRESHOLD = 70
@@ -152,17 +153,67 @@ export function parseVoiceSection(fullText: string): { voiceText: string | null;
   return { voiceText, chatText }
 }
 
+// A real, compliant 1-3 sentence paraphrase has run up to ~226 characters in practice.
+// This is comfortably above that — generous headroom for a normal paraphrase
+// that happens to run a bit long — but well short of an entire multi-paragraph chat answer.
+// Exists specifically for when the model never produces a </voice> marker at all
+const MAX_VOICE_CHARS = 350
+
+/**
+ * From an ordered list of sentence-sized pieces, keeps whichever leading run of them stays
+ * within budget — always keeping at least the first piece, even if it alone exceeds the budget
+ * (speaking something slightly long beats speaking nothing), and otherwise stopping before
+ * whichever piece would push the running total over. Never truncates inside a piece.
+ */
+function takeWithinBudget(pieces: string[], budget: number): string[] {
+  const kept: string[] = []
+  let total = 0
+  for (const piece of pieces) {
+    if (kept.length > 0 && total + piece.length > budget) break
+    kept.push(piece)
+    total += piece.length
+  }
+  return kept
+}
+
+/**
+ * Bounds a complete (already fully-generated, not streamed) piece of voice text to
+ * MAX_VOICE_CHARS, keeping only whole sentences — see MAX_VOICE_CHARS' own doc comment for why.
+ * Used by the no-tools path's single fallback chunk, which — like the live filter below — can
+ * otherwise end up speaking an entire, unbounded chat answer when no </voice> marker was ever
+ * found.
+ */
+export function boundVoiceText(text: string): string {
+  const { sentences, remainder } = extractCompleteSentences(text)
+  const wholeSentences = remainder.trim() ? [...sentences, remainder.trim()] : sentences
+  const pieces = wholeSentences.length > 0 ? wholeSentences : [text]
+  return takeWithinBudget(pieces, MAX_VOICE_CHARS).join(' ')
+}
+
 /**
  * Wraps a live per-sentence onChunk callback (see streamAgentAndReportChunks) so only the
  * spoken-paraphrase section ever reaches it: strips a leading `<voice>` tag from the first
  * chunk if present, forwards text up to `</voice>` (which may land mid-chunk, since sentence
  * boundaries don't know about the marker), then silently discards that chunk's remainder
- * and every chunk after it. If `</voice>` never appears, every chunk is forwarded unchanged
- * — the same "speak everything" behavior this feature existed before, not a new failure mode.
+ * and every chunk after it. If `</voice>` never appears, every chunk is forwarded — up to
+ * MAX_VOICE_CHARS, stopping cleanly after a whole sentence rather than indefinitely (the "speak
+ * everything" fallback this feature had before now has a floor, not an unbounded reading of
+ * the entire eventual chat answer).
  */
 export function createVoiceChunkFilter(onVoiceChunk: (text: string) => void): (chunk: string) => void {
   let started = false
   let ended = false
+  let forwardedChars = 0
+
+  function forward(piece: string) {
+    if (forwardedChars > 0 && forwardedChars + piece.length > MAX_VOICE_CHARS) {
+      ended = true
+      return
+    }
+    onVoiceChunk(piece)
+    forwardedChars += piece.length
+  }
+
   return (chunk: string) => {
     if (ended) return
     let text = chunk
@@ -172,12 +223,12 @@ export function createVoiceChunkFilter(onVoiceChunk: (text: string) => void): (c
     }
     const markerIndex = text.indexOf(VOICE_SECTION_END_MARKER)
     if (markerIndex === -1) {
-      if (text) onVoiceChunk(text)
+      if (text) forward(text)
       return
     }
-    ended = true
     const before = text.slice(0, markerIndex)
-    if (before) onVoiceChunk(before)
+    if (before) forward(before)
+    ended = true
   }
 }
 
