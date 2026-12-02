@@ -292,24 +292,41 @@ ${moderatorHtml}
   await sendEmailAsync(to, subject, text, html, 'on-demand-event')
 }
 
+type OnDemandEventFailedReason = 'noZoomLink' | 'invalidZoomLink' | 'relayOrganizerNeedsScheduledTime'
+
+/* Each reason pairs a line explaining what went wrong with what the organizer should do about
+   it — the two don't share a closing sentence (unlike the old single-copy version) since
+   relayOrganizerNeedsScheduledTime's fix isn't "resend with a Zoom link", the link was fine. */
+const ON_DEMAND_EVENT_FAILED_COPY: Record<OnDemandEventFailedReason, { reasonLine: string; suggestion: string }> = {
+  noZoomLink: {
+    reasonLine: "we couldn't find a Zoom link in your email.",
+    suggestion: 'Please send it again with a Zoom meeting link included.'
+  },
+  invalidZoomLink: {
+    reasonLine: "the Zoom link in your email didn't look valid.",
+    suggestion: 'Please send it again with a Zoom meeting link included.'
+  },
+  relayOrganizerNeedsScheduledTime: {
+    reasonLine: "we couldn't find a date or time stated in your email.",
+    suggestion: 'Please send it again stating when the meeting starts.'
+  }
+}
+
 /**
  * Notify an organizer that their emailed Zoom link could not become an event. Deliberately
  * excludes any error detail, same reasoning as sendEventCreationFailedEmail: the inbound address
  * accepts mail from anyone.
  * @param {string} to
- * @param {'noZoomLink' | 'invalidZoomLink'} reason
+ * @param {OnDemandEventFailedReason} reason
  * @returns {Promise}
  */
-const sendOnDemandEventFailedEmail = async (to, reason: 'noZoomLink' | 'invalidZoomLink') => {
+const sendOnDemandEventFailedEmail = async (to, reason: OnDemandEventFailedReason) => {
   const subject = "We couldn't join your Zoom meeting"
-  const reasonLine =
-    reason === 'noZoomLink'
-      ? "we couldn't find a Zoom link in your email."
-      : "the Zoom link in your email didn't look valid."
+  const { reasonLine, suggestion } = ON_DEMAND_EVENT_FAILED_COPY[reason]
   const text = `Hello,
-We received your email, but ${reasonLine} Please send it again with a Zoom meeting link included.`
+We received your email, but ${reasonLine} ${suggestion}`
   const html = `<p>Hello,</p>
-<p>We received your email, but ${reasonLine} Please send it again with a Zoom meeting link included.</p>`
+<p>We received your email, but ${reasonLine} ${suggestion}</p>`
   await sendEmailAsync(to, subject, text, html, 'on-demand-event-failed')
 }
 

@@ -767,12 +767,10 @@ describe('emailSetup.service', () => {
       expect(persisted).not.toBeNull()
     })
 
-    // Unlike the invite path, this one never trusts Reply-To over From at all (see
-    // createConversationFromEmail's module comment): an on-demand conversation starts
-    // synchronously at creation, with no pending/unconfirmed state to hold it in if the resolved
-    // organizer turned out to be unverified. A relay-domain sender is just checked against the
-    // allowlist by From, which rejects it, since no account is actually @zoom.us.
-    it('rejects a relay-domain sender on the plain-email path; it has no pending state to fall back into', async () => {
+    // Same trusted-relay lookup as the invite path (resolveOrganizer), regardless of whether an
+    // .ics was attached — a webinar invite forwarded with no calendar attachment still arrives
+    // From a relay domain (e.g. zoom.us) with the real organizer only in Reply-To.
+    it('rejects a relay-domain sender on the plain-email path when there is no Reply-To to fall back to', async () => {
       const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
 
       const conversation = await createConversationFromEmail(buildEmail({}, `no-reply@${relayDomain}`))
@@ -784,6 +782,95 @@ describe('emailSetup.service', () => {
       // Sanity: the same address genuinely has an account, so this is specifically about the
       // relay domain being rejected, not an unrelated "no such user" failure.
       expect(organizer).toBeTruthy()
+    })
+
+    // A real webinar invite forwarded with no .ics states its own time in the body (which
+    // planConversationFromEmail extracts into dateTime, same as any other on-demand email) — a
+    // relay-fallback organizer only ever has to coexist with the "start immediately" join-now
+    // branch when NO time was stated at all, see the dedicated test below for that narrower case.
+    it('resolves the organizer from Reply-To when a scheduled webinar email arrives from a trusted relay domain', async () => {
+      const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+      planConversationFromEmailSpy.mockResolvedValue({
+        zoomLink: 'https://zoom.us/j/123456789',
+        dateTime: FUTURE.toISOString()
+      })
+
+      const conversation = await createConversationFromEmail({
+        ...buildEmail({}, `no-reply@${relayDomain}`),
+        replyToAddress: `org@${allowedDomain}`,
+        fromDomainSigned: true
+      })
+
+      expect(conversation).not.toBeNull()
+      expect((conversation!.owner as unknown as { id: string }).id).toBe(organizer.id)
+      // Same reasoning as the invite path: Zoom's webinar Email Contact / Reply-To is never
+      // actually verified to belong to the resolved organizer, so this must stay gated behind a
+      // confirmation click rather than starting immediately.
+      expect(conversation!.source?.pendingOrganizerConfirmation).toBe(true)
+      expect(sendOrganizerConfirmationSpy).toHaveBeenCalledWith(
+        organizer.email,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
+      expect(sendOnDemandEventSpy).not.toHaveBeenCalled()
+    })
+
+    it('declines a relay-fallback organizer when the email states no time to join by, rather than starting it unverified', async () => {
+      const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+      // No dateTime: this planner result is indistinguishable from an ordinary "join now" email.
+      planConversationFromEmailSpy.mockResolvedValue({ zoomLink: 'https://zoom.us/j/123456789' })
+
+      const conversation = await createConversationFromEmail({
+        ...buildEmail({}, `no-reply@${relayDomain}`),
+        replyToAddress: `org@${allowedDomain}`,
+        fromDomainSigned: true
+      })
+
+      expect(conversation).toBeNull()
+      expect(await Conversation.countDocuments()).toBe(0)
+      expect(sendOnDemandEventFailedSpy).toHaveBeenCalledWith(organizer.email, 'relayOrganizerNeedsScheduledTime')
+      expect(sendOrganizerConfirmationSpy).not.toHaveBeenCalled()
+    })
+
+    it('rejects the email when the relay From is not DKIM-verified, even with a valid Reply-To', async () => {
+      await insertUsers([newUser(`org@${allowedDomain}`)])
+
+      const conversation = await createConversationFromEmail({
+        ...buildEmail({}, `no-reply@${relayDomain}`),
+        replyToAddress: `org@${allowedDomain}`
+        // fromDomainSigned omitted: an unsigned From must not get to pick its own organizer.
+      })
+
+      expect(conversation).toBeNull()
+      expect(await Conversation.countDocuments()).toBe(0)
+    })
+
+    it('resends the confirmation link, not the real meeting links, for a repeat email still pending confirmation', async () => {
+      const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+      planConversationFromEmailSpy.mockResolvedValue({
+        zoomLink: 'https://zoom.us/j/123456789',
+        dateTime: FUTURE.toISOString()
+      })
+      const relayedEmail = {
+        ...buildEmail({ messageId: 'MSG-FIRST' }, `no-reply@${relayDomain}`),
+        replyToAddress: `org@${allowedDomain}`,
+        fromDomainSigned: true
+      }
+      const first = await createConversationFromEmail(relayedEmail)
+      sendOrganizerConfirmationSpy.mockClear()
+
+      const second = await createConversationFromEmail({ ...relayedEmail, messageId: 'MSG-SECOND' })
+
+      expect(second!._id.toString()).toBe(first!._id.toString())
+      expect(await Conversation.countDocuments()).toBe(1)
+      expect(sendOrganizerConfirmationSpy).toHaveBeenCalledWith(
+        organizer.email,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
+      expect(sendOnDemandEventSpy).not.toHaveBeenCalled()
     })
 
     it('creates a scheduled conversation when the email states a future time, with the stated duration', async () => {

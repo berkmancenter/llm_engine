@@ -82,6 +82,14 @@ export interface InboundEmail {
   subject?: string
   body?: string
   messageId?: string
+  /* Same trust level and purpose as InboundInvite.replyToAddress — a webinar invite forwarded
+     with no .ics attachment (e.g. a Zoom webinar email) takes this path instead of
+     createConversationFromInvite, but can still arrive From a trusted relay domain, so the same
+     Reply-To fallback in resolveOrganizer must be available here too. */
+  replyToAddress?: string
+  /* Same meaning as InboundInvite.fromDomainSigned — see resolveOrganizer in
+     emailSetup.service.ts. */
+  fromDomainSigned?: boolean
 }
 
 export interface OnDemandEventUrls {

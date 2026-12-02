@@ -520,6 +520,14 @@ describe('email.service', () => {
       expect(msg.TextBody).not.toMatch(/at \w+\.\w+ \(/)
       expect(msg.HtmlBody).not.toMatch(/at \w+\.\w+ \(/)
     })
+
+    it('tells the sender to state a time, not to resend a Zoom link, for reason relayOrganizerNeedsScheduledTime', async () => {
+      await emailService.sendOnDemandEventFailedEmail('organizer@cyber.harvard.edu', 'relayOrganizerNeedsScheduledTime')
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toMatch(/date or time/i)
+      expect(msg.TextBody).not.toMatch(/zoom link/i)
+    })
   })
 
   describe('buildMemberInviteEmail', () => {

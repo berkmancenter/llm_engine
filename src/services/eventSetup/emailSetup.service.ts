@@ -375,7 +375,7 @@ const sendOnDemandReply = async (
  * Zoom link.
  */
 export const createConversationFromEmail = async (inboundEmail: InboundEmail) => {
-  const { fromAddress, fromName, subject, body, messageId } = inboundEmail
+  const { fromAddress, fromName, subject, body, messageId, replyToAddress, fromDomainSigned } = inboundEmail
 
   if (messageId) {
     const existing = await findConversationBySource('messageId', messageId)
@@ -387,8 +387,10 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
     logger.warn('Email webhook: email has no Message-ID; cannot dedup a webhook retry for this message')
   }
 
-  const organizer = await resolveOrganizer(fromAddress)
+  const organizer = await resolveOrganizer(fromAddress, undefined, replyToAddress, fromDomainSigned)
   if (!organizer) return null
+
+  const pendingOrganizerConfirmation = isRelayFallbackResolution(fromAddress, replyToAddress, fromDomainSigned)
 
   try {
     const extracted = await plannerService.planConversationFromEmail({ subject, body })
@@ -407,18 +409,50 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
     // Pre-empts adapter.service.ts's active-meeting-uniqueness throw and makes a repeat email
     // (e.g. someone forwarding the same link to a colleague, who also emails it in) idempotent.
     // Scoped to this organizer: an unscoped match would leak another organizer's moderator link
-    // to anyone who happens to email in the same Zoom URL.
-    const activeMeeting = await Conversation.findOne({
-      active: true,
+    // to anyone who happens to email in the same Zoom URL. Matches a still-pending-confirmation
+    // conversation too, not just an already-started one: a relay-fallback resolution (see
+    // pendingOrganizerConfirmation below) stays in Draft — and so `active: false` — until
+    // confirmed, so this must widen beyond `active: true` or a retried relayed email would miss
+    // the dedup and hit adapter.service.ts's own uniqueness throw instead.
+    const existingMeeting = await Conversation.findOne({
       owner: organizer._id,
-      'properties.zoomMeetingUrl': extracted.zoomLink
+      'properties.zoomMeetingUrl': extracted.zoomLink,
+      $or: [{ active: true }, { 'source.pendingOrganizerConfirmation': true }]
     })
-    if (activeMeeting) {
+    if (existingMeeting) {
+      // Still awaiting the same click-through gate a fresh relay-fallback resolution would get
+      // (see pendingOrganizerConfirmation below) — resend the confirmation link, not the real
+      // moderator/participant links, since the Reply-To that created it is still unverified.
+      if (existingMeeting.source?.pendingOrganizerConfirmation) {
+        logger.info(
+          `Email webhook: ${extracted.zoomLink} is already pending organizer confirmation as conversation ` +
+            `${existingMeeting._id}; resending confirmation link`
+        )
+        await sendOrganizerConfirmationReply(organizer.email, existingMeeting)
+        return existingMeeting
+      }
       logger.info(
-        `Email webhook: ${extracted.zoomLink} is already active as conversation ${activeMeeting._id}; replying with its links`
+        `Email webhook: ${extracted.zoomLink} is already active as conversation ${existingMeeting._id}; replying with its links`
       )
-      await sendOnDemandReply(organizer.email, activeMeeting)
-      return activeMeeting
+      await sendOnDemandReply(organizer.email, existingMeeting)
+      return existingMeeting
+    }
+
+    const timing = onDemandTiming(extracted)
+
+    // A relay-fallback organizer can only be held in Draft pending confirmation when there's a
+    // scheduledTime to hold it against — createConversation starts a join-now (no scheduledTime)
+    // conversation immediately regardless of draft status, and confirmOrganizer only knows how
+    // to resume a scheduled one. Trusting an unverified Reply-To to start a real meeting right
+    // away would defeat the point of the gate, so this declines rather than either crashing or
+    // silently skipping the gate.
+    if (pendingOrganizerConfirmation && !timing.scheduledTime) {
+      logger.info(
+        `Email webhook: relay-fallback organizer for ${extracted.zoomLink} stated no time to join by, so it ` +
+          `cannot be held pending confirmation; declining rather than starting it unverified`
+      )
+      await emailService.sendOnDemandEventFailedEmail(organizer.email, 'relayOrganizerNeedsScheduledTime')
+      return null
     }
 
     const topic = await topicService.findOrCreateEmailTopic(organizer)
@@ -428,10 +462,12 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
       topic,
       extracted,
       name: onDemandEventName({ subject, fromName, organizer }),
-      timing: onDemandTiming(extracted),
-      source: { messageId },
+      timing,
+      source: { messageId, ...(pendingOrganizerConfirmation && { pendingOrganizerConfirmation: true }) },
       referenceId: messageId,
-      sendReply: (conversation) => sendOnDemandReply(organizer.email, conversation)
+      sendReply: pendingOrganizerConfirmation
+        ? (conversation) => sendOrganizerConfirmationReply(organizer.email, conversation)
+        : (conversation) => sendOnDemandReply(organizer.email, conversation)
     })
   } catch (err) {
     // Only covers extraction/Topic resolution above. A createConversationFromType failure is
