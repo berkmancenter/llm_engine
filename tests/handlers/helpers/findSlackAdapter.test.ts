@@ -158,6 +158,22 @@ describe('findSlackAdapter', () => {
     expect(found.unresolved).toBeUndefined()
   })
 
+  it('resolves a lone DM-capable adapter for a sender who belongs to it, even when they also belong to the other channel-only community', async () => {
+    const channelOnly = await makeAdapter({ channel: 'C_CHANNEL_ONLY', workspace: 'T1' })
+    const dm = await makeAdapter({ channel: 'C_DM', workspace: 'T1', dmChannels: [{ direct: true, direction: 'both' }] })
+    await addMembership(channelOnly.conversation, 'U_BOTH')
+    await addMembership(dm.conversation, 'U_BOTH')
+
+    const found = await findSlackAdapter({
+      payload: { event: { type: 'message', channel_type: 'im', channel: 'D_USER123', team: 'T1', user: 'U_BOTH' } }
+    })
+
+    // Belonging to the other, DM-less community too must not override belonging to this one —
+    // only a match that lands on the *other* conversation should decline to route here.
+    expect(found.adapter?._id.toString()).toBe(dm._id.toString())
+    expect(found.unresolved).toBeUndefined()
+  })
+
   it('resolves a lone DM-capable adapter normally for a sender nobody tracks, even with an unrelated channel-only adapter present', async () => {
     // Neither conversation tracks any roster at all (no ConversationMembership rows anywhere)
     // — the realistic "non-membership" deployment. A coexisting channel-only adapter must not

@@ -62,14 +62,15 @@ export interface SlackDmResolution {
  *
  * The lone-candidate case still has to check for *other* communities sharing this bucket before
  * trusting that shortcut, though: a single DM-capable adapter doesn't mean a single community —
- * a second community that never turned DMs on is invisible to the `dmChannels` filter, and its
- * members must not be silently routed to the one adapter that does have DMs just because it's
- * the only candidate the query found. Only once there's more than one DM-capable adapter (or a
- * channel-only community lurking alongside the lone one) does it fall back to
- * {@link matchMemberConversation}, and even then only to disambiguate. A payload with no
- * `slackUserId` at all can never be disambiguated — that case stays `unresolved` whenever
- * another community shares the bucket, rather than defaulting to the lone candidate the way an
- * identified-but-untracked sender does.
+ * a second community that never turned DMs on is invisible to the `dmChannels` filter. Membership
+ * in the lone candidate's own conversation is checked first, as its own query: a sender who
+ * belongs to it resolves here immediately, even if they also happen to belong to one of the
+ * others. Only when that check comes back empty does it check the *other* conversations, and a
+ * match there means this sender's DM belongs elsewhere, not here. Only once there's more than one
+ * DM-capable adapter (or a channel-only community lurking alongside the lone one) does any of this
+ * run at all, and even then only to disambiguate. A payload with no `slackUserId` at all can never
+ * be disambiguated — that case stays `unresolved` whenever another community shares the bucket,
+ * rather than defaulting to the lone candidate the way an identified-but-untracked sender does.
  *
  * `unresolved: true` means "this is a legitimate DM from somewhere in the workspace, just not
  * from anyone we can place" — not "this request looks forged." Callers must still acknowledge
@@ -98,6 +99,7 @@ export async function resolveSlackDmAdapter({
   if (candidates.length === 0) return { adapter: null }
 
   if (candidates.length === 1) {
+    const ownConversationId = candidates[0].conversation.toString()
     const otherChannelConversations = await Adapter.distinct('conversation', {
       ...baseQuery,
       conversation: { $ne: candidates[0].conversation },
@@ -110,11 +112,19 @@ export async function resolveSlackDmAdapter({
       // of this sender anywhere" below: there, the absence of a match is itself a (weak)
       // signal; here there's no signal to read at all.
       if (!slackUserId) return { adapter: candidates[0], unresolved: true }
-      const matchedElsewhere = await matchMemberConversation(
-        otherChannelConversations.map((id) => id.toString()),
-        slackUserId
-      )
-      if (matchedElsewhere) return { adapter: candidates[0], unresolved: true }
+      // Checked as its own query, ahead of the "elsewhere" check below, rather than folded into
+      // one combined lookup: matchMemberConversation only ever returns its first result, so a
+      // combined query could land on an *other* conversation's membership row even when the
+      // sender also belongs here — wrongly declining a sender who does belong to this community
+      // just because they belong to another one too.
+      const memberOfOwn = await matchMemberConversation([ownConversationId], slackUserId)
+      if (!memberOfOwn) {
+        const matchedElsewhere = await matchMemberConversation(
+          otherChannelConversations.map((id) => id.toString()),
+          slackUserId
+        )
+        if (matchedElsewhere) return { adapter: candidates[0], unresolved: true }
+      }
     }
     return { adapter: candidates[0] }
   }
