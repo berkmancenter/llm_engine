@@ -23,7 +23,7 @@ import logger from '../../config/logger.js'
 import tokenTypes from '../../config/tokens.js'
 import ApiError from '../../utils/ApiError.js'
 import { OrganizerConfirmation, Conversation, Adapter } from '../../models/index.js'
-import { isConversationDraft } from '../conversation.service/lifecycle.js'
+import { isConversationDraft, doStartConversation } from '../conversation.service/lifecycle.js'
 import { rescheduleConversationTimers } from '../conversation.service/scheduleConversationTimers.js'
 import emailService from '../email.service.js'
 import { getConversationType } from '../../conversations/index.js'
@@ -45,8 +45,17 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 /**
  * Mint a confirmation token for a freshly-created, pending conversation. The raw JWT is
  * returned for the email and never stored; the record keeps only its hash.
+ *
+ * Invalidates any earlier unconsumed confirmation for this conversation first — a resend (e.g.
+ * the same relayed email retried, see emailSetup.service.ts) must not leave a prior token able to
+ * confirm the event out from under the latest one, since only one is ever supposed to be live.
  */
 const mintConfirmation = async (conversation) => {
+  await OrganizerConfirmation.updateMany(
+    { conversation: conversation._id, consumedAt: null, invalidatedAt: null },
+    { invalidatedAt: new Date() }
+  )
+
   const expires = moment.utc().add(config.jwt.organizerConfirmationExpirationHours, 'hours')
   const payload = {
     sub: conversation._id.toString(),
@@ -182,8 +191,19 @@ const confirmOrganizer = async (token: string, nonce: string) => {
   conversation.draft = isConversationDraft(conversation)
   await conversation.save()
 
-  if (!conversation.draft && conversation.scheduledTime) {
-    await rescheduleConversationTimers(conversation)
+  if (!conversation.draft) {
+    if (conversation.scheduledTime) {
+      await rescheduleConversationTimers(conversation)
+    } else {
+      // A join-now conversation never got to start when it was first created — createConversation
+      // skips starting any conversation still in Draft, and confirming is what just cleared that.
+      // Calls doStartConversation directly (not conversationService.startConversation, which
+      // would import conversation.service/index.ts and reintroduce the circular-import problem
+      // this module's own comment already warns about) — its own permission check is redundant
+      // here anyway, since this flow has no logged-in user to check against.
+      await conversation.populate(['agents', 'adapters'])
+      await doStartConversation(conversation)
+    }
   }
 
   logger.info(`Email webhook: organizer confirmed Zoom-relayed event ${conversation._id}`)
@@ -193,8 +213,17 @@ const confirmOrganizer = async (token: string, nonce: string) => {
   // field was already filled in.
   const conversationType = getConversationType('eventAssistant')
   const missing = missingRequirements(conversation, conversationType)
+  // inviteUid is only ever set by createConversationFromInvite (a real calendar invite);
+  // everything else reaching this relay-confirmation flow came from a plain email instead (see
+  // createConversationFromEmail) — sendEventCreatedEmail's copy needs to say which.
+  const createdFrom: 'invite' | 'email' = conversation.source?.inviteUid ? 'invite' : 'email'
   try {
-    await emailService.sendEventCreatedEmail((conversation.owner as { email?: string })?.email, conversation, missing)
+    await emailService.sendEventCreatedEmail(
+      (conversation.owner as { email?: string })?.email,
+      conversation,
+      missing,
+      createdFrom
+    )
   } catch (err) {
     // The confirm already saved, so a failed email must not turn into an error response.
     logger.error(`Email webhook: event-created email failed after confirming ${conversation._id}: ${err.message}`)

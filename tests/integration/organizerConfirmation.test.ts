@@ -120,7 +120,7 @@ describe('organizer-confirmation endpoints', () => {
       const persisted = await Conversation.findById(conversation._id)
       expect(persisted!.draft).toBe(false)
       expect(persisted!.source?.pendingOrganizerConfirmation).toBe(false)
-      expect(emailService.sendEventCreatedEmail).toHaveBeenCalledWith(owner.email, expect.anything(), [])
+      expect(emailService.sendEventCreatedEmail).toHaveBeenCalledWith(owner.email, expect.anything(), [], 'email')
 
       await request(app).post('/v1/organizer-confirmation/confirm').send({ token, nonce }).expect(httpStatus.GONE)
     })

@@ -348,6 +348,20 @@ describe('email.service', () => {
 
       expect(sentMessage().Subject).toBe('Your event is ready')
     })
+
+    it('defaults to calendar-invite wording when no source is given', async () => {
+      await emailService.sendEventCreatedEmail('organizer@example.com', conversation, [])
+
+      expect(sentMessage().TextBody).toMatch(/calendar invite/i)
+    })
+
+    it('uses email wording instead of calendar-invite wording for source "email"', async () => {
+      await emailService.sendEventCreatedEmail('organizer@example.com', conversation, [], 'email')
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toMatch(/turned your email into an event/i)
+      expect(msg.TextBody).not.toMatch(/calendar invite/i)
+    })
   })
 
   describe('sendEventCreationFailedEmail', () => {
@@ -519,6 +533,22 @@ describe('email.service', () => {
       const msg = sentMessage()
       expect(msg.TextBody).not.toMatch(/at \w+\.\w+ \(/)
       expect(msg.HtmlBody).not.toMatch(/at \w+\.\w+ \(/)
+    })
+
+    it('tells the sender to state a time, not to resend a Zoom link, for reason relayOrganizerNeedsScheduledTime', async () => {
+      await emailService.sendOnDemandEventFailedEmail('organizer@cyber.harvard.edu', 'relayOrganizerNeedsScheduledTime')
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toMatch(/date or time/i)
+      expect(msg.TextBody).not.toMatch(/zoom link/i)
+    })
+
+    it('tells the sender their stated time has passed, not that none was found, for reason relayOrganizerTimeUnusable', async () => {
+      await emailService.sendOnDemandEventFailedEmail('organizer@cyber.harvard.edu', 'relayOrganizerTimeUnusable')
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toMatch(/already passed/i)
+      expect(msg.TextBody).not.toMatch(/zoom link/i)
     })
   })
 

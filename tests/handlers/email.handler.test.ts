@@ -268,6 +268,10 @@ const buildInboundEmailPayload = (icsBody: string, attachmentOverrides = {}) => 
 const buildOnDemandEmailPayload = (overrides: Record<string, unknown> = {}) => ({
   FromName: 'Jane Organizer',
   From: 'jane@example.com',
+  // Undefined by default, mutable for tests exercising the Reply-To relay fallback — same
+  // reasoning as buildInboundEmailPayload's ReplyTo/Headers above.
+  ReplyTo: undefined as string | undefined,
+  Headers: [] as { Name: string; Value: string }[],
   Subject: 'Quick sync',
   MessageID: 'msg-on-demand-1',
   TextBody: 'Join here: https://zoom.us/j/123456789',
@@ -734,17 +738,22 @@ describe('POST /v1/webhooks/email', () => {
 
   describe('createConversationFromEmail wiring', () => {
     let originalDomains
+    let originalRelayDomains
 
     beforeAll(() => {
       originalDomains = config.allowedOrganizerEmailDomains
       config.allowedOrganizerEmailDomains = ['example.com']
+      originalRelayDomains = config.trustedCalendarRelayDomains
+      config.trustedCalendarRelayDomains = ['zoom.us']
     })
 
     afterAll(() => {
       config.allowedOrganizerEmailDomains = originalDomains
+      config.trustedCalendarRelayDomains = originalRelayDomains
     })
 
     let sendOnDemandEventSpy
+    let sendOrganizerConfirmationSpy
 
     beforeEach(() => {
       jest.spyOn(websocketGateway, 'broadcastNewConversation').mockResolvedValue(undefined as never)
@@ -756,6 +765,9 @@ describe('POST /v1/webhooks/email', () => {
       // this plumbing test isn't also exercising (or paying for) a real LLM call.
       jest.spyOn(plannerService, 'planConversationFromEmail').mockResolvedValue({ zoomLink: 'https://zoom.us/j/123456789' })
       sendOnDemandEventSpy = jest.spyOn(emailService, 'sendOnDemandEventEmail').mockResolvedValue(undefined as never)
+      sendOrganizerConfirmationSpy = jest
+        .spyOn(emailService, 'sendOrganizerConfirmationEmail')
+        .mockResolvedValue(undefined as never)
     })
 
     afterEach(() => {
@@ -827,6 +839,49 @@ describe('POST /v1/webhooks/email', () => {
         if (!rejected) throw new Error('rejection warning not logged yet')
       })
       expect(await Conversation.countDocuments()).toBe(0)
+    }, 10000)
+
+    // The exact scenario reported live: a webinar invitation relayed through zoom.us with no
+    // .ics attachment at all — same trusted-relay lookup as the .ics-attached webinar invite
+    // above (createConversationFromInvite wiring), just reaching it through the plain-email path.
+    test('resolves the organizer from Reply-To for a webinar invite with no .ics attachment', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+      jest.spyOn(plannerService, 'planConversationFromEmail').mockResolvedValue({
+        zoomLink: 'https://zoom.us/j/123456789',
+        dateTime: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+      })
+
+      const payload = buildOnDemandEmailPayload({
+        From: 'no-reply@zoom.us',
+        ReplyTo: '"Jane Organizer" <jane@example.com>',
+        Headers: [{ Name: 'X-Spam-Tests', Value: 'DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU,SPF_PASS' }]
+      })
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendOrganizerConfirmationSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(sendOrganizerConfirmationSpy).toHaveBeenCalledWith(
+        'jane@example.com',
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
+      expect(sendOnDemandEventSpy).not.toHaveBeenCalled()
+      const conversation = await Conversation.findOne({ 'source.messageId': 'msg-on-demand-1' })
+      expect(conversation).not.toBeNull()
+      expect(conversation!.source?.pendingOrganizerConfirmation).toBe(true)
+      expect(conversation!.draft).toBe(true)
     }, 10000)
   })
 })
