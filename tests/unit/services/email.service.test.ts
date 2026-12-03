@@ -542,6 +542,14 @@ describe('email.service', () => {
       expect(msg.TextBody).toMatch(/date or time/i)
       expect(msg.TextBody).not.toMatch(/zoom link/i)
     })
+
+    it('tells the sender their stated time has passed, not that none was found, for reason relayOrganizerTimeUnusable', async () => {
+      await emailService.sendOnDemandEventFailedEmail('organizer@cyber.harvard.edu', 'relayOrganizerTimeUnusable')
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toMatch(/already passed/i)
+      expect(msg.TextBody).not.toMatch(/zoom link/i)
+    })
   })
 
   describe('buildMemberInviteEmail', () => {

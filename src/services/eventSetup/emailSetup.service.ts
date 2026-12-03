@@ -189,6 +189,22 @@ const sendOrganizerConfirmationReply = async (to: string | undefined, conversati
   await emailService.sendOrganizerConfirmationEmail(to, conversation, confirmUrl, expiresAt)
 }
 
+/** The extra `source` key both inbound flows add only when the organizer was resolved via the
+ * unverified Reply-To fallback (see isRelayFallbackResolution). */
+const pendingConfirmationSource = (pendingOrganizerConfirmation: boolean): Record<string, boolean> =>
+  pendingOrganizerConfirmation ? { pendingOrganizerConfirmation: true } : {}
+
+/** Picks the confirmation-gated reply over a flow's normal "your event is ready" one when the
+ * organizer was resolved via the unverified Reply-To fallback — shared by both inbound flows. */
+const buildSendReply = (
+  pendingOrganizerConfirmation: boolean,
+  organizerEmail: string | undefined,
+  sendNormalReply: (conversation, missing: string[]) => Promise<void>
+): ((conversation, missing: string[]) => Promise<void>) =>
+  pendingOrganizerConfirmation
+    ? (conversation) => sendOrganizerConfirmationReply(organizerEmail, conversation)
+    : sendNormalReply
+
 // Shared by every inbound-email flow (just the invite flow so far). Never throws: it emails the
 // organizer about a failure instead of letting it propagate.
 export const createEventForOrganizer = async ({
@@ -288,11 +304,11 @@ export const createConversationFromInvite = async (inboundInvite: InboundInvite)
       extracted,
       name: invite.summary ?? PLACEHOLDER_CONVERSATION_NAME,
       timing: { scheduledTime: invite.startDate, scheduledEndTime: invite.endDate },
-      source: { inviteUid: invite.uid, ...(pendingOrganizerConfirmation && { pendingOrganizerConfirmation: true }) },
+      source: { inviteUid: invite.uid, ...pendingConfirmationSource(pendingOrganizerConfirmation) },
       referenceId: invite.uid,
-      sendReply: pendingOrganizerConfirmation
-        ? (conversation) => sendOrganizerConfirmationReply(organizer.email, conversation)
-        : (conversation, missing) => emailService.sendEventCreatedEmail(organizer.email, conversation, missing)
+      sendReply: buildSendReply(pendingOrganizerConfirmation, organizer.email, (conversation, missing) =>
+        emailService.sendEventCreatedEmail(organizer.email, conversation, missing, 'invite')
+      )
     })
   } catch (err) {
     // Only covers resolveTopic/planConversationFromInvite above. A createConversationFromType
@@ -331,14 +347,20 @@ const onDemandEventName = ({
    takes the join-now branch, since createConversation rejects a scheduledTime in the past anyway.
    A join-now event gets neither field: nothing reads scheduledEndTime once scheduledTime is
    absent (see isConversationDraft), and every other instant-start conversation in this codebase
-   (the existing "create and start now" web flow) leaves it unset too. */
-const onDemandTiming = (extracted: ExtractedFields): { scheduledTime?: Date; scheduledEndTime?: Date } => {
-  const parsed = extracted.dateTime ? new Date(extracted.dateTime) : null
+   (the existing "create and start now" web flow) leaves it unset too.
+   `dateTimeStated` distinguishes "nothing extracted at all" from "extracted but unusable" (past or
+   unparseable) even though both take the same join-now branch — a caller that needs to explain
+   *why* there's no scheduledTime (see the decline email below) gets the real reason. */
+const onDemandTiming = (
+  extracted: ExtractedFields
+): { scheduledTime?: Date; scheduledEndTime?: Date; dateTimeStated: boolean } => {
+  const dateTimeStated = Boolean(extracted.dateTime)
+  const parsed = dateTimeStated ? new Date(extracted.dateTime!) : null
   const isFuture = parsed !== null && !Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()
-  if (!isFuture) return {}
+  if (!isFuture) return { dateTimeStated }
 
   const durationMs = (extracted.duration ?? config.onDemandEventDurationMinutes) * 60 * 1000
-  return { scheduledTime: parsed!, scheduledEndTime: new Date(parsed!.getTime() + durationMs) }
+  return { scheduledTime: parsed!, scheduledEndTime: new Date(parsed!.getTime() + durationMs), dateTimeStated }
 }
 
 /* Shared by a freshly-created conversation and an already-active one found by Zoom link below.
@@ -407,17 +429,13 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
     }
 
     // Pre-empts adapter.service.ts's active-meeting-uniqueness throw and makes a repeat email
-    // (e.g. someone forwarding the same link to a colleague, who also emails it in) idempotent.
-    // Scoped to this organizer: an unscoped match would leak another organizer's moderator link
-    // to anyone who happens to email in the same Zoom URL. Matches a still-pending-confirmation
-    // conversation too, not just an already-started one: a relay-fallback resolution (see
-    // pendingOrganizerConfirmation below) stays in Draft — and so `active: false` — until
-    // confirmed, so this must widen beyond `active: true` or a retried relayed email would miss
-    // the dedup and hit adapter.service.ts's own uniqueness throw instead.
+    // idempotent. Scoped to this organizer, and to one that hasn't ended: a conversation that's
+    // active, still-pending-confirmation, or confirmed-but-not-yet-started (any state short of
+    // `endTime` actually being set) is still "the same meeting" for dedup purposes.
     const existingMeeting = await Conversation.findOne({
       owner: organizer._id,
       'properties.zoomMeetingUrl': extracted.zoomLink,
-      $or: [{ active: true }, { 'source.pendingOrganizerConfirmation': true }]
+      endTime: { $exists: false }
     })
     if (existingMeeting) {
       // Still awaiting the same click-through gate a fresh relay-fallback resolution would get
@@ -440,18 +458,15 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
 
     const timing = onDemandTiming(extracted)
 
-    // A relay-fallback organizer can only be held in Draft pending confirmation when there's a
-    // scheduledTime to hold it against — createConversation starts a join-now (no scheduledTime)
-    // conversation immediately regardless of draft status, and confirmOrganizer only knows how
-    // to resume a scheduled one. Trusting an unverified Reply-To to start a real meeting right
-    // away would defeat the point of the gate, so this declines rather than either crashing or
-    // silently skipping the gate.
+    // A relay-fallback organizer stays scoped to a scheduled meeting for now, not join-now —
+    // require a usable time rather than defaulting to "right away" for an unverified Reply-To.
     if (pendingOrganizerConfirmation && !timing.scheduledTime) {
+      const reason = timing.dateTimeStated ? 'relayOrganizerTimeUnusable' : 'relayOrganizerNeedsScheduledTime'
       logger.info(
-        `Email webhook: relay-fallback organizer for ${extracted.zoomLink} stated no time to join by, so it ` +
-          `cannot be held pending confirmation; declining rather than starting it unverified`
+        `Email webhook: relay-fallback organizer for ${extracted.zoomLink} has no usable scheduled time ` +
+          `(reason: ${reason}); declining rather than starting it unverified`
       )
-      await emailService.sendOnDemandEventFailedEmail(organizer.email, 'relayOrganizerNeedsScheduledTime')
+      await emailService.sendOnDemandEventFailedEmail(organizer.email, reason)
       return null
     }
 
@@ -463,11 +478,11 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
       extracted,
       name: onDemandEventName({ subject, fromName, organizer }),
       timing,
-      source: { messageId, ...(pendingOrganizerConfirmation && { pendingOrganizerConfirmation: true }) },
+      source: { messageId, ...pendingConfirmationSource(pendingOrganizerConfirmation) },
       referenceId: messageId,
-      sendReply: pendingOrganizerConfirmation
-        ? (conversation) => sendOrganizerConfirmationReply(organizer.email, conversation)
-        : (conversation) => sendOnDemandReply(organizer.email, conversation)
+      sendReply: buildSendReply(pendingOrganizerConfirmation, organizer.email, (conversation) =>
+        sendOnDemandReply(organizer.email, conversation)
+      )
     })
   } catch (err) {
     // Only covers extraction/Topic resolution above. A createConversationFromType failure is

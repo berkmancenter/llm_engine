@@ -304,7 +304,11 @@ ${moderatorHtml}
   await sendEmailAsync(to, subject, text, html, 'on-demand-event')
 }
 
-type OnDemandEventFailedReason = 'noZoomLink' | 'invalidZoomLink' | 'relayOrganizerNeedsScheduledTime'
+type OnDemandEventFailedReason =
+  | 'noZoomLink'
+  | 'invalidZoomLink'
+  | 'relayOrganizerNeedsScheduledTime'
+  | 'relayOrganizerTimeUnusable'
 
 /* Each reason pairs a line explaining what went wrong with what the organizer should do about
    it — the two don't share a closing sentence (unlike the old single-copy version) since
@@ -321,6 +325,10 @@ const ON_DEMAND_EVENT_FAILED_COPY: Record<OnDemandEventFailedReason, { reasonLin
   relayOrganizerNeedsScheduledTime: {
     reasonLine: "we couldn't find a date or time stated in your email.",
     suggestion: 'Please send it again stating when the meeting starts.'
+  },
+  relayOrganizerTimeUnusable: {
+    reasonLine: 'the date or time stated in your email has already passed (or could not be read).',
+    suggestion: 'Please send it again with an upcoming date and time.'
   }
 }
 

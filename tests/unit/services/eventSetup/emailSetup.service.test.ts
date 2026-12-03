@@ -671,7 +671,8 @@ describe('emailSetup.service', () => {
       expect(sendEventCreatedSpy).toHaveBeenCalledWith(
         organizer.email,
         expect.objectContaining({ _id: conversation!._id }),
-        expect.anything()
+        expect.anything(),
+        'invite'
       )
     })
 
@@ -683,7 +684,8 @@ describe('emailSetup.service', () => {
       expect(sendEventCreatedSpy).toHaveBeenCalledWith(
         organizer.email,
         expect.anything(),
-        expect.arrayContaining(['Zoom Meeting URL', 'a series'])
+        expect.arrayContaining(['Zoom Meeting URL', 'a series']),
+        'invite'
       )
     })
 
@@ -694,7 +696,7 @@ describe('emailSetup.service', () => {
 
       await createConversationFromInvite(buildInvite({ summary: 'BKCircle: Jane Presents' }, `org@${allowedDomain}`))
 
-      expect(sendEventCreatedSpy).toHaveBeenCalledWith(organizer.email, expect.anything(), [])
+      expect(sendEventCreatedSpy).toHaveBeenCalledWith(organizer.email, expect.anything(), [], 'invite')
     })
 
     it('sends no confirmation email on a deduped retry, only on the original creation', async () => {
@@ -833,6 +835,24 @@ describe('emailSetup.service', () => {
       expect(sendOrganizerConfirmationSpy).not.toHaveBeenCalled()
     })
 
+    it('declines with the time-unusable reason, not the no-time-stated one, when the email states a time already in the past', async () => {
+      const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+      planConversationFromEmailSpy.mockResolvedValue({
+        zoomLink: 'https://zoom.us/j/123456789',
+        dateTime: new Date(Date.now() - 24 * HOUR_MS).toISOString()
+      })
+
+      const conversation = await createConversationFromEmail({
+        ...buildEmail({}, `no-reply@${relayDomain}`),
+        replyToAddress: `org@${allowedDomain}`,
+        fromDomainSigned: true
+      })
+
+      expect(conversation).toBeNull()
+      expect(await Conversation.countDocuments()).toBe(0)
+      expect(sendOnDemandEventFailedSpy).toHaveBeenCalledWith(organizer.email, 'relayOrganizerTimeUnusable')
+    })
+
     it('rejects the email when the relay From is not DKIM-verified, even with a valid Reply-To', async () => {
       await insertUsers([newUser(`org@${allowedDomain}`)])
 
@@ -871,6 +891,33 @@ describe('emailSetup.service', () => {
         expect.anything()
       )
       expect(sendOnDemandEventSpy).not.toHaveBeenCalled()
+    })
+
+    it('dedups against a confirmed-but-not-yet-started conversation, not just an active or still-pending one', async () => {
+      const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+      const topic = await insertTopic({ name: 'placeholder', owner: organizer._id, private: false })
+      const existing = await Conversation.create({
+        name: 'Already Confirmed Event',
+        owner: organizer._id,
+        topic: topic._id,
+        conversationType: 'eventAssistant',
+        platforms: ['nextspace', 'zoom'],
+        scheduledTime: FUTURE,
+        scheduledEndTime: new Date(FUTURE.getTime() + HOUR_MS),
+        properties: { zoomMeetingUrl: 'https://zoom.us/j/123456789' },
+        // Confirmed (false, not absent) and not yet started: active stays false until the
+        // scheduled auto-start job actually runs, same as any other confirmed scheduled event.
+        source: { messageId: 'MSG-ORIGINAL', pendingOrganizerConfirmation: false },
+        active: false,
+        draft: false
+      })
+      planConversationFromEmailSpy.mockResolvedValue({ zoomLink: 'https://zoom.us/j/123456789' })
+
+      const conversation = await createConversationFromEmail(buildEmail({ messageId: 'MSG-RETRY' }, `org@${allowedDomain}`))
+
+      expect(conversation!._id.toString()).toBe(existing._id.toString())
+      expect(await Conversation.countDocuments()).toBe(1)
+      expect(sendOnDemandEventSpy).toHaveBeenCalled()
     })
 
     it('creates a scheduled conversation when the email states a future time, with the stated duration', async () => {
