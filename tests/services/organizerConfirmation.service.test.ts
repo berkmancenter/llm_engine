@@ -8,6 +8,8 @@ import config from '../../src/config/config.js'
 import tokenTypes from '../../src/config/tokens.js'
 import emailService from '../../src/services/email.service.js'
 import organizerConfirmationService from '../../src/services/eventSetup/organizerConfirmation.service.js'
+import websocketGateway from '../../src/websockets/websocketGateway.js'
+import agentDispatcher from '../../src/jobs/agentDispatcher.js'
 import { OrganizerConfirmation, Conversation, Adapter, Topic } from '../../src/models/index.js'
 import { insertUsers } from '../fixtures/user.fixture.js'
 
@@ -55,6 +57,8 @@ describe('organizerConfirmation.service', () => {
 
   beforeEach(() => {
     sendEventCreatedSpy = jest.spyOn(emailService, 'sendEventCreatedEmail').mockResolvedValue(undefined as never)
+    jest.spyOn(websocketGateway, 'broadcastConversationStarted').mockResolvedValue(undefined as never)
+    jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined as never)
   })
 
   afterEach(() => {
@@ -77,6 +81,22 @@ describe('organizerConfirmation.service', () => {
       expect(stored!.tokenHash).not.toBe(token)
       expect(JSON.stringify(stored)).not.toContain(token)
       expect(stored!.expiresAt.getTime()).toBe(expiresAt.getTime())
+    })
+
+    it('invalidates an earlier unconsumed confirmation when minting a new one for the same conversation', async () => {
+      const { conversation } = await insertPendingConversation()
+
+      const first = await organizerConfirmationService.mintConfirmation(conversation)
+      const second = await organizerConfirmationService.mintConfirmation(conversation)
+
+      await expect(organizerConfirmationService.validateConfirmation(first.token)).rejects.toMatchObject({
+        statusCode: httpStatus.GONE
+      })
+      await expect(organizerConfirmationService.validateConfirmation(second.token)).resolves.toBeTruthy()
+      const records = await OrganizerConfirmation.find({ conversation: conversation._id }).sort({ createdAt: 1 })
+      expect(records).toHaveLength(2)
+      expect(records[0].invalidatedAt).toBeTruthy()
+      expect(records[1].invalidatedAt).toBeFalsy()
     })
 
     it("expiry is measured in hours per config, not invite.service.ts's days default", async () => {
@@ -196,7 +216,7 @@ describe('organizerConfirmation.service', () => {
       expect(confirmed.source?.pendingOrganizerConfirmation).toBe(false)
       expect(confirmed.draft).toBe(false)
       expect(sendEventCreatedSpy).toHaveBeenCalledTimes(1)
-      expect(sendEventCreatedSpy).toHaveBeenCalledWith(owner.email, expect.anything(), [])
+      expect(sendEventCreatedSpy).toHaveBeenCalledWith(owner.email, expect.anything(), [], 'invite')
 
       const persisted = await Conversation.findById(conversation._id)
       expect(persisted!.draft).toBe(false)
@@ -238,6 +258,35 @@ describe('organizerConfirmation.service', () => {
       await expect(organizerConfirmationService.confirmOrganizer(token, 'never-issued')).rejects.toMatchObject({
         statusCode: httpStatus.FORBIDDEN
       })
+    })
+
+    it('starts a join-now (no scheduledTime) conversation directly once confirmed, since nothing else ever would', async () => {
+      const { conversation } = await insertPendingConversation({
+        scheduledTime: undefined,
+        scheduledEndTime: undefined,
+        source: { messageId: 'MSG-CONFIRM-TEST', pendingOrganizerConfirmation: true }
+      })
+      const { token } = await organizerConfirmationService.mintConfirmation(conversation)
+      const { nonce } = await organizerConfirmationService.describeConfirmation(token)
+
+      const confirmed = await organizerConfirmationService.confirmOrganizer(token, nonce)
+
+      expect(confirmed.draft).toBe(false)
+      const persisted = await Conversation.findById(conversation._id)
+      expect(persisted!.active).toBe(true)
+      expect(persisted!.startTime).toBeTruthy()
+    })
+
+    it('sends the email-sourced wording, not invite-specific copy, for a conversation created from a plain email', async () => {
+      const { conversation, owner } = await insertPendingConversation({
+        source: { messageId: 'MSG-CONFIRM-TEST-2', pendingOrganizerConfirmation: true }
+      })
+      const { token } = await organizerConfirmationService.mintConfirmation(conversation)
+      const { nonce } = await organizerConfirmationService.describeConfirmation(token)
+
+      await organizerConfirmationService.confirmOrganizer(token, nonce)
+
+      expect(sendEventCreatedSpy).toHaveBeenCalledWith(owner.email, expect.anything(), [], 'email')
     })
 
     it('still activates a conversation confirmed after its original auto-start lead time passed', async () => {

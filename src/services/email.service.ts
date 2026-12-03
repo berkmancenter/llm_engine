@@ -173,28 +173,40 @@ To finish setting up your event, sign up here and then send your email again: ${
   await sendEmailAsync(to, subject, text, html, 'signup-invite')
 }
 
+/* "We turned your X into an event" — the one sentence that differs between the two ways an
+   event can reach this function: a real calendar invite, or a plain email (with or without a
+   relay-resolved organizer) that never had one. Everything else in the message is the same. */
+const EVENT_CREATED_SOURCE_LINE: Record<'invite' | 'email', string> = {
+  invite: 'We turned your calendar invite into an event',
+  email: 'We turned your email into an event'
+}
+
 /**
- * Notify an organizer that their inbound calendar invite became an event. When `missing` names
- * anything (e.g. a Zoom link, a series), the event was created as a draft that can't actually run
- * yet: the subject calls that out directly rather than saying "ready" and burying the caveat,
- * since a reviewer flagged that an organizer skimming "Your event is ready" could miss a required
- * follow-up until it's too late to fix before the event starts.
+ * Notify an organizer that their inbound calendar invite or on-demand email became an event. When
+ * `missing` names anything (e.g. a Zoom link, a series), the event was created as a draft that
+ * can't actually run yet: the subject calls that out directly rather than saying "ready" and
+ * burying the caveat, since a reviewer flagged that an organizer skimming "Your event is ready"
+ * could miss a required follow-up until it's too late to fix before the event starts.
  * @param {string} to
  * @param {Conversation} conversation
  * @param {string[]} [missing]
+ * @param {'invite' | 'email'} [source] - which inbound path created this event; picks the one
+ *   sentence that differs (see EVENT_CREATED_SOURCE_LINE). Defaults to 'invite', the original and
+ *   still most common caller.
  * @returns {Promise}
  */
-const sendEventCreatedEmail = async (to, conversation, missing: string[] = []) => {
+const sendEventCreatedEmail = async (to, conversation, missing: string[] = [], source: 'invite' | 'email' = 'invite') => {
   const eventUrl = eventUrls.eventPageUrl(conversation)
+  const sourceLine = EVENT_CREATED_SOURCE_LINE[source]
 
   if (missing.length > 0) {
     const subject = 'Action needed: your event is missing required details'
     const missingList = missing.join(', ')
     const text = `Hello,
-We turned your calendar invite into an event, but it still needs ${missingList} before it can run. Please add that here: ${eventUrl}
+${sourceLine}, but it still needs ${missingList} before it can run. Please add that here: ${eventUrl}
 That page is also where you can edit any other details and find the moderator and participant links to share.`
     const html = `<p>Hello,</p>
-<p>We turned your calendar invite into an event, but it still needs <strong>${missingList}</strong> before it can run. Please <a href="${eventUrl}">add that here</a>.</p>
+<p>${sourceLine}, but it still needs <strong>${missingList}</strong> before it can run. Please <a href="${eventUrl}">add that here</a>.</p>
 <p>That page is also where you can edit any other details and find the moderator and participant links to share.</p>`
     await sendEmailAsync(to, subject, text, html, 'event-created')
     return
@@ -202,10 +214,10 @@ That page is also where you can edit any other details and find the moderator an
 
   const subject = 'Your event is ready'
   const text = `Hello,
-We turned your calendar invite into an event. Please confirm the event details are correct: ${eventUrl}
+${sourceLine}. Please confirm the event details are correct: ${eventUrl}
 That page is also where you can edit any details and find the moderator and participant links to share.`
   const html = `<p>Hello,</p>
-<p>We turned your calendar invite into an event. Please <a href="${eventUrl}">confirm the event details are correct</a>.</p>
+<p>${sourceLine}. Please <a href="${eventUrl}">confirm the event details are correct</a>.</p>
 <p>That page is also where you can edit any details and find the moderator and participant links to share.</p>`
   await sendEmailAsync(to, subject, text, html, 'event-created')
 }
