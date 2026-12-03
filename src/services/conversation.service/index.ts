@@ -251,9 +251,13 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     if (conversation.scheduledEndTime) {
       await scheduleConversationEndingSoon(conversation)
     }
-  } else {
+  } else if (!conversation.draft) {
     await startConversation(conversation, user)
   }
+  // A join-now conversation still in Draft (e.g. source.pendingOrganizerConfirmation — see
+  // emailSetup.service.ts/organizerConfirmation.service.ts) is left unstarted here; whatever
+  // clears the Draft flag later is responsible for starting it, the same way confirming a
+  // scheduled one is what reschedules its timers instead of this function doing it up front.
   return conversation
 }
 
