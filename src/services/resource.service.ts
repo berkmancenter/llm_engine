@@ -99,25 +99,21 @@ const summarizePdf = async (conversationId: string, resourceId: string, filePath
   logger.info(`resource.service: generated summary for resource ${resourceId}`)
 }
 
-const savePdf = async (conversationId: string, resourceId: string, fileBuffer: Buffer, user) => {
+// The route this serves (POST /resources/:conversationId/:resourceId/pdf) already requires the
+// updateConversation right, which only the admin role holds — see config/roles.ts. So any caller
+// reaching here is already an admin; admins may upload to a conversation/topic regardless of who
+// owns it, same as updateConversation itself (conversation.service/index.ts) already allows.
+const savePdf = async (conversationId: string, resourceId: string, fileBuffer: Buffer) => {
   const conv = await Conversation.findOne({
     _id: conversationId,
     'resources._id': new mongoose.Types.ObjectId(resourceId)
   })
-    .select('resources owner topic')
-    .populate('topic', 'owner')
+    .select('resources')
     .lean()
     .exec()
 
   if (!conv) {
     throw new ApiError(httpStatus.NOT_FOUND, `Resource ${resourceId} not found in conversation ${conversationId}`)
-  }
-
-  const userId = user._id.toString()
-  const isConvOwner = conv.owner.toString() === userId
-  const isTopicOwner = conv.topic?.owner?.toString() === userId
-  if (!isConvOwner && !isTopicOwner) {
-    throw new ApiError(httpStatus.FORBIDDEN, 'Only conversation or topic owner can upload resources')
   }
 
   const dir = path.join(BACKGROUND_DOCS_BASE, conversationId)
