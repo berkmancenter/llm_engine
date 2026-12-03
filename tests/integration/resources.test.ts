@@ -4,8 +4,8 @@ import mongoose from 'mongoose'
 import { PDFLoader } from '@langchain/community/document_loaders/fs/pdf'
 import setupIntTest from '../utils/setupIntTest.js'
 import app from '../../src/app.js'
-import { insertUsers, userOne, userTwo } from '../fixtures/user.fixture.js'
-import { userOneAccessToken, userTwoAccessToken } from '../fixtures/token.fixture.js'
+import { insertUsers, userOne, userTwo, participant } from '../fixtures/user.fixture.js'
+import { userOneAccessToken, userTwoAccessToken, participantAccessToken } from '../fixtures/token.fixture.js'
 import { insertTopics } from '../fixtures/topic.fixture.js'
 import { Conversation } from '../../src/models/index.js'
 import { publicTopic, privateTopic } from '../fixtures/conversation.fixture.js'
@@ -61,7 +61,7 @@ describe('Resource routes', () => {
   let resourceId
 
   beforeEach(async () => {
-    await insertUsers([userOne, userTwo])
+    await insertUsers([userOne, userTwo, participant])
     await insertTopics([publicTopic, privateTopic])
 
     conversation = new Conversation({
@@ -218,12 +218,24 @@ describe('Resource routes', () => {
         .expect(httpStatus.BAD_REQUEST)
     })
 
-    test('should return 403 when user does not own the conversation or topic', async () => {
+    test('should return 403 for a participant, regardless of conversation/topic ownership', async () => {
+      await request(app)
+        .post(`/v1/resources/${conversation._id}/${resourceId}/pdf`)
+        .set('Authorization', `Bearer ${participantAccessToken}`)
+        .attach('pdf', MINIMAL_PDF, { filename: 'test.pdf', contentType: 'application/pdf' })
+        .expect(httpStatus.FORBIDDEN)
+    })
+
+    test('should allow upload by an admin who does not own the conversation or topic', async () => {
       await request(app)
         .post(`/v1/resources/${conversation._id}/${resourceId}/pdf`)
         .set('Authorization', `Bearer ${userTwoAccessToken}`)
         .attach('pdf', MINIMAL_PDF, { filename: 'test.pdf', contentType: 'application/pdf' })
-        .expect(httpStatus.FORBIDDEN)
+        .expect(httpStatus.NO_CONTENT)
+
+      const updated = await Conversation.findById(conversation._id)
+      const resource = updated!.resources.find((r) => r._id!.toString() === resourceId)
+      expect(resource!.fileName).toBe(`${resourceId}.pdf`)
     })
 
     test('should allow upload by userTwo when userTwo owns the conversation', async () => {

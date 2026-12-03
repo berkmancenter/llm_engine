@@ -7,7 +7,7 @@ const uploadPdf = catchAsync(async (req, res) => {
     res.status(httpStatus.BAD_REQUEST).send({ message: 'No PDF file provided' })
     return
   }
-  await resourceService.savePdf(req.params.conversationId, req.params.resourceId, req.file.buffer, req.user)
+  await resourceService.savePdf(req.params.conversationId, req.params.resourceId, req.file.buffer)
   res.status(httpStatus.NO_CONTENT).send()
 })
 
