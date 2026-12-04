@@ -981,7 +981,12 @@ describe('emailSetup.service', () => {
 
       expect(second!._id.toString()).toBe(first!._id.toString())
       expect(await Conversation.countDocuments()).toBe(1)
-      expect(sendOnDemandEventSpy).toHaveBeenCalledWith(organizer.email, expect.anything(), expect.anything())
+      expect(sendOnDemandEventSpy).toHaveBeenCalledWith(
+        organizer.email,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
     })
 
     it("never hands another organizer the links to someone else's active meeting on the same Zoom link", async () => {
@@ -996,7 +1001,12 @@ describe('emailSetup.service', () => {
 
       // The only reply a moderator link can travel in is sendOnDemandEventEmail; it must never be
       // sent to org2 for org1's meeting.
-      expect(sendOnDemandEventSpy).not.toHaveBeenCalledWith(second.email, expect.anything(), expect.anything())
+      expect(sendOnDemandEventSpy).not.toHaveBeenCalledWith(
+        second.email,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      )
       expect(sendEventCreationFailedSpy).toHaveBeenCalledWith(second.email, 'MSG-B')
     })
 
@@ -1098,11 +1108,11 @@ describe('emailSetup.service', () => {
 
       expect(sendOnDemandEventSpy).toHaveBeenCalledWith(
         organizer.email,
+        expect.stringContaining(conversation!._id.toString()),
         expect.objectContaining({
-          eventPageUrl: expect.stringContaining(conversation!._id.toString()),
-          moderatorUrl: expect.stringContaining(conversation!._id.toString()),
-          participantUrl: expect.stringContaining(conversation!._id.toString()),
-          presentationUrl: expect.stringContaining(conversation!._id.toString())
+          moderator: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) }),
+          participant: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) }),
+          presentation: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) })
         }),
         expect.anything()
       )

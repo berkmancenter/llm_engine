@@ -104,7 +104,7 @@ describe('eventSetup agent tests', () => {
       expect(blocks).toBeDefined()
       const actionsBlock = (blocks as Block[]).find((b): b is ActionsBlock => b.type === 'actions') as ActionsBlock
       const buttonUrl: string = actionsBlock.elements[0].url
-      expect(buttonUrl).toContain(`${config.appHost}/events/new#token=`)
+      expect(buttonUrl).toContain(`${config.adminAppHost}/events/new#token=`)
 
       const match = buttonUrl.match(/#token=([A-Za-z0-9._-]+)/)
       const token = decodeURIComponent(match![1])

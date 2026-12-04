@@ -1,10 +1,10 @@
 import postmark from 'postmark'
 import config from '../config/config.js'
 import logger from '../config/logger.js'
-import eventUrls from './eventUrls.service.js'
+import nextspacePlatform from '../platforms/nextspace.js'
 import SuppressedRecipientError from '../utils/SuppressedRecipientError.js'
 import EmailSendError from '../utils/EmailSendError.js'
-import { OnDemandEventUrls } from '../types/index.types.js'
+import { EventLink } from '../platforms/types.js'
 
 // POSTMARK_API_TEST makes Postmark validate each request without sending, so the test
 // suite exercises the real client with no token configured. Outside tests a missing
@@ -93,7 +93,7 @@ const sendEmail = (to, subject, text, html, callback, tag?: string) => {
  */
 const sendPasswordResetEmailAsync = async (to, token) => {
   const subject = 'Reset password'
-  const resetPasswordUrl = `${config.appHost}/reset-password?token=${token}`
+  const resetPasswordUrl = `${config.adminAppHost}/reset-password?token=${token}`
   const text = `Dear user,
   To reset your password, copy and paste this link in your browser: ${resetPasswordUrl}
   If you did not request any password resets, please ignore this email.`
@@ -110,7 +110,7 @@ const sendPasswordResetEmailAsync = async (to, token) => {
  */
 const sendPasswordResetEmail = (to, token, callback) => {
   const subject = 'Reset password'
-  const resetPasswordUrl = `${config.appHost}/reset-password?token=${token}`
+  const resetPasswordUrl = `${config.adminAppHost}/reset-password?token=${token}`
   const text = `Dear user,
   To reset your password, copy and paste this link in your browser: ${resetPasswordUrl}
   If you did not request any password resets, please ignore this email.`
@@ -128,7 +128,7 @@ const sendPasswordResetEmail = (to, token, callback) => {
 // const sendVerificationEmail = async (to, token) => {
 //   const subject = 'Email Verification';
 //   // replace this url with the link to the email verification page of your front-end app
-//   const verificationEmailUrl = `${config.appHost}/verify-email?token=${token}`;
+//   const verificationEmailUrl = `${config.adminAppHost}/verify-email?token=${token}`;
 //   const text = `Dear user,
 // To verify your email, click on this link: ${verificationEmailUrl}
 // If you did not create an account, then ignore this email.`;
@@ -144,7 +144,7 @@ const sendPasswordResetEmail = (to, token, callback) => {
 const sendArchiveTopicEmail = async (to, topic, token) => {
   const subject = 'Archiving Your Channel'
   // replace this url with the link to the archive topic page of your front-end app
-  const archivalUrl = `${config.appHost}/archive-topic?topicId=${topic._id}&token=${token}`
+  const archivalUrl = `${config.adminAppHost}/archive-topic?topicId=${topic._id}&token=${token}`
   const text = `Dear Conversations user,
 Your channel "${topic.name}" is now 90 days old, and will be archived and removed from Conversations in 7 days.
 To prevent archival and keep your channel on Conversations, please copy and paste this link in your browser: ${archivalUrl}`
@@ -163,7 +163,7 @@ To prevent archival and keep your channel on Conversations, please copy and past
  */
 const sendSignupInviteEmail = async (to) => {
   const subject = 'Set up your account to create your event'
-  const signupUrl = `${config.appHost}/signup`
+  const signupUrl = `${config.adminAppHost}/signup`
   const text = `Hello,
 We received your email, but there's no account for this email address yet.
 To finish setting up your event, sign up here and then send your email again: ${signupUrl}`
@@ -196,7 +196,7 @@ const EVENT_CREATED_SOURCE_LINE: Record<'invite' | 'email', string> = {
  * @returns {Promise}
  */
 const sendEventCreatedEmail = async (to, conversation, missing: string[] = [], source: 'invite' | 'email' = 'invite') => {
-  const eventUrl = eventUrls.eventPageUrl(conversation)
+  const eventUrl = nextspacePlatform.eventPageUrl(conversation)
   const sourceLine = EVENT_CREATED_SOURCE_LINE[source]
 
   if (missing.length > 0) {
@@ -269,38 +269,39 @@ We received your calendar invite, but ran into a problem creating your event. Pl
 }
 
 /**
- * Notify an organizer that their emailed Zoom link turned into an on-demand event. Lists the
- * passcode links first because they open the room without signing in; the event page link
- * comes last because it needs an account.
- * @param {string} to
- * @param {OnDemandEventUrls} urls - from eventUrls.service; moderatorUrl is absent when moderator support is off
- * @param {Object} [options]
- * @param {Date} [options.joinAt] - when the email describes a scheduled join rather than an immediate one
- * @returns {Promise}
+ * Notify an organizer that their emailed Zoom link turned into an on-demand event. `links` is
+ * platform-owned (see src/platforms/nextspace.ts) and rendered generically here — this function
+ * has no idea what "participant"/"moderator" mean, it just lists whatever it's given, in order.
  */
-const sendOnDemandEventEmail = async (to, urls: OnDemandEventUrls, { joinAt }: { joinAt?: Date } = {}) => {
+const sendOnDemandEventEmail = async (
+  to,
+  eventPageUrl: string,
+  links: Record<string, EventLink>,
+  { joinAt }: { joinAt?: Date } = {}
+) => {
   const botName = config.conversationBotName
   const subject = joinAt ? `${botName} will join your Zoom meeting` : `${botName} is joining your Zoom meeting`
   const whenLine = joinAt
     ? `${botName} will join your Zoom meeting at ${joinAt.toISOString()}.`
     : `${botName} is joining your Zoom meeting now.`
 
-  const moderatorLine = urls.moderatorUrl ? `Moderator link (keep this one private): ${urls.moderatorUrl}\n` : ''
-  const moderatorHtml = urls.moderatorUrl
-    ? `<p>Moderator link (keep this one private): <a href="${urls.moderatorUrl}">${urls.moderatorUrl}</a></p>`
-    : ''
+  const linksText = Object.values(links)
+    .map((link) => `${link.label}${link.description ? ` (${link.description})` : ''}: ${link.url}\n`)
+    .join('')
+  const linksHtml = Object.values(links)
+    .map(
+      (link) =>
+        `<p>${link.label}${link.description ? ` (${link.description})` : ''}: <a href="${link.url}">${link.url}</a></p>`
+    )
+    .join('\n')
 
   const text = `Hello,
 ${whenLine}
-${moderatorLine}Participant link (share with anyone joining): ${urls.participantUrl}
-Presentation link (open on the shared screen): ${urls.presentationUrl}
-Edit the event, or find these links again: ${urls.eventPageUrl}`
+${linksText}Edit the event, or find these links again: ${eventPageUrl}`
   const html = `<p>Hello,</p>
 <p>${whenLine}</p>
-${moderatorHtml}
-<p>Participant link (share with anyone joining): <a href="${urls.participantUrl}">${urls.participantUrl}</a></p>
-<p>Presentation link (open on the shared screen): <a href="${urls.presentationUrl}">${urls.presentationUrl}</a></p>
-<p>Edit the event, or find these links again: <a href="${urls.eventPageUrl}">${urls.eventPageUrl}</a></p>`
+${linksHtml}
+<p>Edit the event, or find these links again: <a href="${eventPageUrl}">${eventPageUrl}</a></p>`
   await sendEmailAsync(to, subject, text, html, 'on-demand-event')
 }
 
@@ -374,7 +375,7 @@ const escapeHtml = (value: string) =>
  * @returns {{subject: string, text: string, html: string}}
  */
 const buildMemberInviteEmail = (name: string, roomName: string, token: string) => {
-  const inviteUrl = `${config.appHost}${config.invitePath}?token=${token}`
+  const inviteUrl = `${config.adminAppHost}${config.invitePath}?token=${token}`
   const expiryDays = config.jwt.inviteExpirationDays
   const subject = `You're invited to join ${roomName}`
   const text = `Hello ${name},

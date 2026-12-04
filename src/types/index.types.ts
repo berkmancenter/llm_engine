@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import mongoose from 'mongoose'
 import type { HideContext } from '../utils/messageVisibility.js'
+import type { EventLink } from '../platforms/types.js'
 
 /* What a generated output (summary, artifact version, recap card) was built from, recorded when it is written.
    Absent on anything generated before this existed: treat that as "unknown", never as clean. Private on every
@@ -90,13 +91,6 @@ export interface InboundEmail {
   /* Same meaning as InboundInvite.fromDomainSigned — see resolveOrganizer in
      emailSetup.service.ts. */
   fromDomainSigned?: boolean
-}
-
-export interface OnDemandEventUrls {
-  eventPageUrl: string
-  moderatorUrl?: string
-  participantUrl: string
-  presentationUrl: string
 }
 
 export interface PaginateResults<T> {
@@ -843,6 +837,9 @@ export interface IConversation {
   description?: string
   conversationType?: string
   platforms?: string[]
+  /* Platform name -> link key -> EventLink, built by src/platforms/*.ts (see Platform.buildEventLinks).
+     Absent entirely when no platform present had anything to distribute (see createConversation). */
+  eventLinks?: Record<string, Record<string, EventLink>>
   moderators?: Profile[]
   presenters?: Profile[]
   followers: Array<IFollower>

@@ -87,6 +87,10 @@ const conversationSchema = new mongoose.Schema<IConversation, ConversationModel>
       required: false,
       default: []
     },
+    eventLinks: {
+      type: mongoose.SchemaTypes.Mixed,
+      required: false
+    },
     locked: {
       type: Boolean,
       default: false,

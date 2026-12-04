@@ -14,6 +14,8 @@ import { ConversationDocument } from '../../models/conversation.model.js'
 import { TopicDocument } from '../../models/topic.model.js'
 import { getConversationType } from '../../conversations/index.js'
 import adapterTypes from '../../adapters/index.js'
+import platformRegistry from '../../platforms/index.js'
+import { EventLink } from '../../platforms/types.js'
 import resolveConversationType from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
@@ -41,7 +43,19 @@ import {
 export { updateTranscriptStatus }
 
 const returnFields =
-  'name slug locked owner createdAt active draft conversationType platforms scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
+  'name slug locked owner createdAt active draft conversationType platforms eventLinks scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
+
+/* Platform-agnostic: for each platform present on the conversation, ask it for links and store
+   whatever it returns under its own name. No knowledge here of why a platform did or didn't
+   return anything (see each Platform's own buildEventLinks for that), only whether it did. */
+async function buildEventLinksForConversation(conversation): Promise<Record<string, Record<string, EventLink>> | undefined> {
+  const result: Record<string, Record<string, EventLink>> = {}
+  for (const platformName of conversation.platforms ?? []) {
+    const links = platformRegistry[platformName]?.buildEventLinks?.(conversation)
+    if (links) result[platformName] = links
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
 /* A Draft conversation can no longer be edited once its scheduled start time is imminent;
    past this point the owner should create a new event rather than editing this one. */
 const draftEditLockoutMs = 6 * 60 * 1000 // 6 minutes
@@ -250,6 +264,11 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     await rescheduleConversationTimers(conversation)
     if (conversation.scheduledEndTime) {
       await scheduleConversationEndingSoon(conversation)
+    }
+    const eventLinks = await buildEventLinksForConversation(conversation)
+    if (eventLinks) {
+      conversation.eventLinks = eventLinks
+      await conversation.save()
     }
   } else if (!conversation.draft) {
     await startConversation(conversation, user)

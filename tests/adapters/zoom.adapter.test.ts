@@ -2332,7 +2332,8 @@ describe('zoom adapter tests', () => {
       it('sends poll as formatted text with URL when nextspace platform is set and NEXTSPACE_URL is configured', async () => {
         const chatChannel = await Channel.create({ name: 'chat', passcode: 'chat-pass' })
         const transcriptChannel = await Channel.create({ name: 'transcript', passcode: 'trans-pass' })
-        conversation.channels.push(chatChannel, transcriptChannel)
+        const pregameChannel = await Channel.create({ name: 'pregame', passcode: 'pregame-pass' })
+        conversation.channels.push(chatChannel, transcriptChannel, pregameChannel)
         conversation.platforms = ['nextspace']
         await conversation.save()
         ;(fetch as jest.Mock).mockResolvedValue({ status: httpStatus.OK, json: jest.fn() })
@@ -2344,8 +2345,11 @@ describe('zoom adapter tests', () => {
 
         expect(fetch).toHaveBeenCalledTimes(1)
         const sentBody = JSON.parse((fetch as jest.Mock).mock.calls[0][1].body)
+        // Trailing slash and the pregame channel are both new here vs. the old hand-rolled
+        // zoom.ts URL: this now reuses the shared participant-link builder (src/platforms/
+        // nextspace.ts), which honors the configured path and includes pregame.
         expect(sentBody.message).toEqual(
-          `🗳️ Favorite framework?\nCast your vote!\nhttps://nextspace.example.com/assistant?conversationId=${conversation._id.toString()}&channel=transcript%2Ctrans-pass&channel=chat%2Cchat-pass`
+          `🗳️ Favorite framework?\nCast your vote!\nhttps://nextspace.example.com/assistant/?conversationId=${conversation._id.toString()}&channel=transcript%2Ctrans-pass&channel=chat%2Cchat-pass&channel=pregame%2Cpregame-pass`
         )
       })
 

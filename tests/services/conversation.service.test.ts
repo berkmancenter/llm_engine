@@ -21,6 +21,7 @@ import transcript from '../../src/agents/helpers/transcript.js'
 import agentDispatcher from '../../src/jobs/agentDispatcher.js'
 import userService from '../../src/services/user.service.js'
 import analyticsSources from '../../src/services/analyticsSources/index.js'
+import nextspace from '../../src/platforms/nextspace.js'
 
 jest.mock('agenda')
 setupIntTest()
@@ -1084,6 +1085,70 @@ describe('Conversation service methods', () => {
     test('leaves analyticsRefs unset when the caller opts into nothing', async () => {
       const conversation = await conversationService.createConversation(baseParams(), registeredUser)
       expect(conversation.analyticsRefs).toBeUndefined()
+    })
+  })
+
+  describe('createConversation() eventLinks', () => {
+    beforeEach(async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+    })
+
+    const baseParams = () => ({
+      name: 'Linked Event',
+      topicId: topicOne._id.toString(),
+      scheduledTime: new Date(Date.now() + 3600000)
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test('persists whatever a present platform returns, keyed by its name', async () => {
+      const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+      jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toEqual({ nextspace: links })
+    })
+
+    test('leaves eventLinks unset when the platform returns nothing (e.g. no scheduledTime)', async () => {
+      jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(undefined)
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toBeUndefined()
+    })
+
+    test('leaves eventLinks unset, and never calls the platform, when nextspace is not among platforms', async () => {
+      const buildSpy = jest.spyOn(nextspace, 'buildEventLinks')
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['zoom'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toBeUndefined()
+      expect(buildSpy).not.toHaveBeenCalled()
+    })
+
+    test('leaves eventLinks unset, and never calls the platform, with no scheduledTime (join-now)', async () => {
+      const buildSpy = jest.spyOn(nextspace, 'buildEventLinks')
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Join Now Event', topicId: topicOne._id.toString(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toBeUndefined()
+      expect(buildSpy).not.toHaveBeenCalled()
     })
   })
 

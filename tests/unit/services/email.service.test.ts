@@ -188,7 +188,7 @@ describe('email.service', () => {
 
       const msg = sentMessage()
       expect(msg.To).toBe('user@example.com')
-      const expectedUrl = `${config.appHost}/reset-password?token=reset-token-123`
+      const expectedUrl = `${config.adminAppHost}/reset-password?token=reset-token-123`
       expect(msg.TextBody).toContain(expectedUrl)
       expect(msg.HtmlBody).toContain(expectedUrl)
     })
@@ -214,7 +214,7 @@ describe('email.service', () => {
       expect(msg.To).toBe('user@example.com')
       expect(msg.Tag).toBe('password-reset')
       expect(msg.TrackLinks).toBe('None')
-      expect(msg.TextBody).toContain(`${config.appHost}/reset-password?token=reset-token-123`)
+      expect(msg.TextBody).toContain(`${config.adminAppHost}/reset-password?token=reset-token-123`)
       expect(callback).toHaveBeenCalledWith(null, { ErrorCode: 0, Message: 'OK' })
     })
   })
@@ -227,7 +227,7 @@ describe('email.service', () => {
 
       const msg = sentMessage()
       expect(msg.To).toBe('owner@example.com')
-      const expectedUrl = `${config.appHost}/archive-topic?topicId=topic-123&token=archive-token-456`
+      const expectedUrl = `${config.adminAppHost}/archive-topic?topicId=topic-123&token=archive-token-456`
       expect(msg.TextBody).toContain(expectedUrl)
       expect(msg.HtmlBody).toContain(expectedUrl)
     })
@@ -251,8 +251,8 @@ describe('email.service', () => {
       expect(msg.To).toBe('newcomer@cyber.harvard.edu')
       expect(msg.From).toBe(config.email.from)
       expect(msg.Subject).toEqual(expect.any(String))
-      expect(msg.TextBody).toContain(`${config.appHost}/signup`)
-      expect(msg.HtmlBody).toContain(`${config.appHost}/signup`)
+      expect(msg.TextBody).toContain(`${config.adminAppHost}/signup`)
+      expect(msg.HtmlBody).toContain(`${config.adminAppHost}/signup`)
     })
 
     it('is tagged signup-invite', async () => {
@@ -286,7 +286,7 @@ describe('email.service', () => {
       expect(msg.To).toBe('organizer@cyber.harvard.edu')
       expect(msg.From).toBe(config.email.from)
       expect(msg.Subject).toEqual(expect.any(String))
-      const expectedUrl = `${config.appHost}/login?redirectTo=/admin/eventAssistant/view/conv-123`
+      const expectedUrl = `${config.adminAppHost}/login?redirectTo=/admin/eventAssistant/view/conv-123`
       expect(msg.TextBody).toContain(expectedUrl)
       expect(msg.HtmlBody).toContain(expectedUrl)
     })
@@ -337,7 +337,7 @@ describe('email.service', () => {
       await emailService.sendEventCreatedEmail('organizer@example.com', conversation, ['a Zoom meeting link'])
 
       const msg = sentMessage()
-      const expectedUrl = `${config.appHost}/login?redirectTo=/admin/eventAssistant/view/conv-123`
+      const expectedUrl = `${config.adminAppHost}/login?redirectTo=/admin/eventAssistant/view/conv-123`
       expect(msg.TextBody).toContain(expectedUrl)
       expect(msg.HtmlBody).toContain(expectedUrl)
       expect(msg.HtmlBody.match(/href="/g)).toHaveLength(1)
@@ -395,28 +395,27 @@ describe('email.service', () => {
   })
 
   describe('sendOnDemandEventEmail', () => {
-    const urls = {
-      eventPageUrl: 'https://app.example.com/login?redirectTo=/admin/eventAssistant/view/conv-123',
-      moderatorUrl: 'https://app.example.com/moderator/?conversationId=conv-123&channel=moderator%2Cabc',
-      participantUrl: 'https://app.example.com/assistant/?conversationId=conv-123&channel=chat%2Cxyz',
-      presentationUrl: 'https://app.example.com/present/?conversationId=conv-123&channel=chat%2Cxyz'
+    const eventPageUrl = 'https://app.example.com/login?redirectTo=/admin/eventAssistant/view/conv-123'
+    const links = {
+      moderator: {
+        url: 'https://app.example.com/moderator/?conversationId=conv-123&channel=moderator%2Cabc',
+        label: 'Moderator link',
+        description: 'keep this one private'
+      },
+      participant: {
+        url: 'https://app.example.com/assistant/?conversationId=conv-123&channel=chat%2Cxyz',
+        label: 'Participant link',
+        description: 'share with anyone joining'
+      },
+      presentation: {
+        url: 'https://app.example.com/present/?conversationId=conv-123&channel=chat%2Cxyz',
+        label: 'Presentation link',
+        description: 'open on the shared screen'
+      }
     }
 
-    it('requires the presentation link, so the email never prints "undefined" in its place', () => {
-      const urlsWithoutPresentation = {
-        eventPageUrl: urls.eventPageUrl,
-        moderatorUrl: urls.moderatorUrl,
-        participantUrl: urls.participantUrl
-      }
-
-      // @ts-expect-error presentationUrl is required
-      const send = () => emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urlsWithoutPresentation)
-
-      expect(typeof send).toBe('function')
-    })
-
     it('sends to the given address', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       expect(sendEmailSpy).toHaveBeenCalledTimes(1)
       const msg = sentMessage()
@@ -425,7 +424,7 @@ describe('email.service', () => {
     })
 
     it('is tagged on-demand-event with tracking off, so the passcode links are never rewritten', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       const msg = sentMessage()
       expect(msg.Tag).toBe('on-demand-event')
@@ -434,7 +433,7 @@ describe('email.service', () => {
     })
 
     it('uses the instant-join subject and says Berkie is joining now, when no joinAt is given', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       const msg = sentMessage()
       expect(msg.Subject).toBe('Berkie is joining your Zoom meeting')
@@ -444,7 +443,7 @@ describe('email.service', () => {
     it('uses the scheduled subject and states the join time, when joinAt is given', async () => {
       const joinAt = new Date('2026-09-01T17:00:00Z')
 
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls, { joinAt })
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links, { joinAt })
 
       const msg = sentMessage()
       expect(msg.Subject).toBe('Berkie will join your Zoom meeting')
@@ -453,42 +452,44 @@ describe('email.service', () => {
     })
 
     it('leads with the moderator link labeled private, and the participant link', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       const msg = sentMessage()
-      expect(msg.TextBody).toContain(urls.moderatorUrl)
-      expect(msg.TextBody).toContain(urls.participantUrl)
+      expect(msg.TextBody).toContain(links.moderator.url)
+      expect(msg.TextBody).toContain(links.participant.url)
       expect(msg.TextBody).toMatch(/private/i)
-      expect(msg.HtmlBody).toContain(urls.moderatorUrl)
-      expect(msg.HtmlBody).toContain(urls.participantUrl)
+      expect(msg.HtmlBody).toContain(links.moderator.url)
+      expect(msg.HtmlBody).toContain(links.participant.url)
     })
 
-    it('omits the moderator link entirely when the conversation has no moderator passcode', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', { ...urls, moderatorUrl: undefined })
+    it('omits the moderator link entirely when it is absent from the given links', async () => {
+      const withoutModerator = { participant: links.participant, presentation: links.presentation }
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, withoutModerator)
 
+      // 2 link hrefs (participant, presentation) + 1 for the event page link.
       expect(sentMessage().HtmlBody.match(/href="/g)).toHaveLength(3)
     })
 
     it('lists the presentation link after the participant link, labeled for the shared screen', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       const msg = sentMessage()
       expect(msg.TextBody).toMatch(/Presentation link \(.*screen.*\): /i)
-      expect(msg.HtmlBody).toContain(`<a href="${urls.presentationUrl}">`)
-      expect(msg.TextBody.indexOf(urls.presentationUrl)).toBeGreaterThan(msg.TextBody.indexOf(urls.participantUrl))
-      expect(msg.TextBody.indexOf(urls.presentationUrl)).toBeLessThan(msg.TextBody.indexOf(urls.eventPageUrl))
+      expect(msg.HtmlBody).toContain(`<a href="${links.presentation.url}">`)
+      expect(msg.TextBody.indexOf(links.presentation.url)).toBeGreaterThan(msg.TextBody.indexOf(links.participant.url))
+      expect(msg.TextBody.indexOf(links.presentation.url)).toBeLessThan(msg.TextBody.indexOf(eventPageUrl))
     })
 
     it('includes the event page link last, labeled as where to edit the event', async () => {
-      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', urls)
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', eventPageUrl, links)
 
       const msg = sentMessage()
-      expect(msg.TextBody).toContain(urls.eventPageUrl)
+      expect(msg.TextBody).toContain(eventPageUrl)
       expect(msg.TextBody).toMatch(/edit/i)
       const [moderatorIndex, participantIndex, eventPageIndex] = [
-        msg.TextBody.indexOf(urls.moderatorUrl),
-        msg.TextBody.indexOf(urls.participantUrl),
-        msg.TextBody.indexOf(urls.eventPageUrl)
+        msg.TextBody.indexOf(links.moderator.url),
+        msg.TextBody.indexOf(links.participant.url),
+        msg.TextBody.indexOf(eventPageUrl)
       ]
       expect(eventPageIndex).toBeGreaterThan(moderatorIndex)
       expect(eventPageIndex).toBeGreaterThan(participantIndex)
@@ -558,7 +559,7 @@ describe('email.service', () => {
     it('links to the invite path with the token in the query string, in both text and html', () => {
       const msg = emailService.buildMemberInviteEmail('Jane Doe', 'Community Room', token)
 
-      const expectedUrl = `${config.appHost}${config.invitePath}?token=${token}`
+      const expectedUrl = `${config.adminAppHost}${config.invitePath}?token=${token}`
       expect(msg.subject).toEqual(expect.any(String))
       expect(msg.text).toContain(expectedUrl)
       expect(msg.html).toContain(expectedUrl)
