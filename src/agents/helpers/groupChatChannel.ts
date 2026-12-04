@@ -1,5 +1,4 @@
-import { IConversation } from '../../types/index.types.js'
-import { CHAT_CHANNEL, PREGAME_CHANNEL } from '../../conversations/eventAssistant.js'
+import { IConversation, CHAT_CHANNEL, PREGAME_CHANNEL } from '../../types/index.types.js'
 import isPreEventWindowOpen from '../../services/conversation.service/preEventWindow.js'
 
 /** Every channel name that carries the shared group chat, across both conversation phases. */

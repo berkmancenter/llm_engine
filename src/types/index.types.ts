@@ -483,6 +483,15 @@ export interface IOrganizerConfirmation {
 
 // Every conversation type that records a live transcript stores it in a channel with this name
 export const TRANSCRIPT_CHANNEL = 'transcript' as const
+/* Live here (a leaf module), not in eventAssistant.ts: these describe channels eventAssistant
+   declares, but they're used far beyond it (zoom.ts, nextspace.ts, transcript.service.ts, ...),
+   and a leaf-level consumer needs to reference them without importing conversations/ back
+   through adapters/, which risks a circular import. */
+export const PARTICIPANT_CHANNEL = 'participant' as const
+export const MODERATOR_CHANNEL = 'moderator' as const
+export const CHAT_CHANNEL = 'chat' as const
+export const IMAGE_GEN_CHANNEL = 'image-gen' as const
+export const PREGAME_CHANNEL = 'pregame' as const
 
 export const ChannelZodSchema = z.object({
   name: z.string(),

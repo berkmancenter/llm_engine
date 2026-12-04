@@ -9,8 +9,7 @@ import conversationService from './conversation.service/index.js'
 import { doStartConversation } from './conversation.service/lifecycle.js'
 import { formatTranscript } from '../agents/helpers/llmInputFormatters.js'
 import { roleRights } from '../config/roles.js'
-import { MODERATOR_CHANNEL } from '../conversations/eventAssistant.js'
-import { ChannelCredential } from '../types/index.types.js'
+import { ChannelCredential, MODERATOR_CHANNEL } from '../types/index.types.js'
 
 /* One wording for every refusal a caller without the right can trigger: wrong passcode, no
    passcode, an event with no moderator channel, and an id that matches no conversation. The
