@@ -7,9 +7,9 @@
  * can post the confirmation back into the same Slack thread.
  *
  * The handoff token is the ONLY authorization on these endpoints. There
- * is deliberately no NextSpace user session check because the organizer
- * may not be logged into NextSpace at all — they arrive directly from a
- * Slack click. So any failure path (no token, bad signature, wrong type,
+ * is deliberately no frontend user session check because the organizer
+ * may not be logged into the frontend app at all — they arrive directly
+ * from a Slack click. So any failure path (no token, bad signature, wrong type,
  * expired) has to return 401.
  *
  * On success, the verified Slack context is attached to req.handoff so
