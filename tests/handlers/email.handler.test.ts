@@ -620,6 +620,90 @@ describe('POST /v1/webhooks/email', () => {
       expect(planConversationFromInviteSpy).toHaveBeenCalledWith(expect.objectContaining({ body: 'You are invited.' }))
     }, 10000)
 
+    test('falls back to a converted HtmlBody when TextBody is blank', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+
+      const payload = buildInboundEmailPayload(buildIcs())
+      // Blank/whitespace-only, as seen from an HTML-only sender with no text/plain alternative —
+      // not simply absent, which the handler already treated as "no body" before this fix.
+      payload.TextBody = '   '
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(payload as any).HtmlBody = '<p>Join here: <a href="https://zoom.us/j/999">Click</a></p>'
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendEventCreatedSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(planConversationFromInviteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ body: 'Join here: Click (https://zoom.us/j/999)' })
+      )
+    }, 10000)
+
+    // A non-blank TextBody can still be a content-free stub while the real details are HTML-only
+    // (the Zoom webinar relay scenario); combining both avoids silently dropping either one.
+    test('combines TextBody and a converted HtmlBody when both are present', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+
+      const payload = buildInboundEmailPayload(buildIcs())
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(payload as any).HtmlBody = '<p>Also join here: <a href="https://zoom.us/j/999">Click</a></p>'
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendEventCreatedSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(planConversationFromInviteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ body: 'You are invited.\n\nAlso join here: Click (https://zoom.us/j/999)' })
+      )
+    }, 10000)
+
+    test('passes an undefined body when neither TextBody nor HtmlBody is usable', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+
+      const payload = buildInboundEmailPayload(buildIcs())
+      payload.TextBody = '   '
+      // An HtmlBody that converts to nothing usable (hidden/style-only content) should fall through
+      // to undefined, same as if it were never sent, rather than handing the LLM an empty string.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(payload as any).HtmlBody = '<style>.a{color:red}</style><div style="display:none">hidden</div>'
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendEventCreatedSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(planConversationFromInviteSpy).toHaveBeenCalledWith(expect.objectContaining({ body: undefined }))
+    }, 10000)
+
     test('resolves the organizer from Reply-To for a Zoom-generated webinar invite', async () => {
       await insertUsers([
         {
@@ -754,6 +838,7 @@ describe('POST /v1/webhooks/email', () => {
 
     let sendOnDemandEventSpy
     let sendOrganizerConfirmationSpy
+    let planConversationFromEmailSpy
 
     beforeEach(() => {
       jest.spyOn(websocketGateway, 'broadcastNewConversation').mockResolvedValue(undefined as never)
@@ -763,7 +848,9 @@ describe('POST /v1/webhooks/email', () => {
       jest.spyOn(transcript, 'loadEventMetadataIntoVectorStore').mockResolvedValue(undefined as never)
       // The extraction call is unit-tested on its own (planner.service.test.ts); mocked here so
       // this plumbing test isn't also exercising (or paying for) a real LLM call.
-      jest.spyOn(plannerService, 'planConversationFromEmail').mockResolvedValue({ zoomLink: 'https://zoom.us/j/123456789' })
+      planConversationFromEmailSpy = jest
+        .spyOn(plannerService, 'planConversationFromEmail')
+        .mockResolvedValue({ zoomLink: 'https://zoom.us/j/123456789' })
       sendOnDemandEventSpy = jest.spyOn(emailService, 'sendOnDemandEventEmail').mockResolvedValue(undefined as never)
       sendOrganizerConfirmationSpy = jest
         .spyOn(emailService, 'sendOrganizerConfirmationEmail')
@@ -800,6 +887,64 @@ describe('POST /v1/webhooks/email', () => {
       const conversation = await Conversation.findOne({ 'source.messageId': 'msg-on-demand-1' })
       expect(conversation).not.toBeNull()
       expect(conversation!.name).toBe('Quick sync')
+    }, 10000)
+
+    // The exact scenario reported live: a Zoom webinar relay email with no text/plain
+    // alternative, so TextBody arrives blank and the Zoom link is only present in HtmlBody.
+    test('falls back to a converted HtmlBody when TextBody is blank', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+
+      const payload = buildOnDemandEmailPayload({ TextBody: '   ' })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(payload as any).HtmlBody = '<p>Join here: <a href="https://zoom.us/j/999">Click</a></p>'
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendOnDemandEventSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(planConversationFromEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ body: 'Join here: Click (https://zoom.us/j/999)' })
+      )
+    }, 10000)
+
+    // A TextBody can be non-blank yet still uninformative: a sender's "view in HTML" stub, with
+    // the real Zoom link only in HtmlBody. Combining both, not trusting TextBody alone, catches it.
+    test('includes HtmlBody content even when TextBody is a non-blank but uninformative stub', async () => {
+      await insertUsers([
+        {
+          username: 'jane',
+          email: 'jane@example.com',
+          password: 'password1',
+          role: 'participant',
+          isEmailVerified: false
+        }
+      ])
+
+      const payload = buildOnDemandEmailPayload({ TextBody: 'Your email client cannot display this invitation.' })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(payload as any).HtmlBody = '<p>Join here: <a href="https://zoom.us/j/999">Click</a></p>'
+
+      await request(app).post('/v1/webhooks/email').auth(webhookUser, webhookSecret).send(payload).expect(httpStatus.OK)
+
+      await waitFor(() => {
+        if (sendOnDemandEventSpy.mock.calls.length === 0) throw new Error('not finished yet')
+      })
+
+      expect(planConversationFromEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: 'Your email client cannot display this invitation.\n\nJoin here: Click (https://zoom.us/j/999)'
+        })
+      )
     }, 10000)
 
     test('names the event from the sender display name when the email has no subject', async () => {
