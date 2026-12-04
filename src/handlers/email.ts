@@ -6,6 +6,7 @@ import ApiError from '../utils/ApiError.js'
 import config from '../config/config.js'
 import logger from '../config/logger.js'
 import { createConversationFromInvite, createConversationFromEmail } from '../services/eventSetup/emailSetup.service.js'
+import htmlToPlainText from '../utils/htmlToPlainText.js'
 import { ParsedInvite } from '../types/index.types.js'
 
 /** A single entry from an inbound email webhook's `Attachments` array (Postmark's shape, for example). */
@@ -31,6 +32,14 @@ const isCalendarAttachment = (attachment: InboundEmailAttachment): boolean => {
 const organizerEmail = (organizer: string | null): string | undefined =>
   organizer ? organizer.replace(/^mailto:/i, '') : undefined
 
+/** A present-but-empty/whitespace webhook field (seen from some senders' TextBody) should be
+    treated the same as absent. */
+const nonBlank = (value: unknown) => {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 /**
  * The app's global xss-clean middleware (see app.ts) runs on every request body before this
  * handler sees it, and HTML-entity-escapes '<' (to '&lt;') in every string field, ReplyTo
@@ -45,6 +54,23 @@ const decodeHtmlEntities = (value: string): string =>
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
+
+/** Unlike ReplyTo (a bare address), HtmlBody is a full HTML document with its own legitimate
+    entities (e.g. &amp; in a URL query string) that a blanket decodeHtmlEntities would corrupt
+    before cheerio parses it — undo only the one substitution xss-clean actually performs. */
+const undoXssCleanLtEscaping = (value: string) => value.replace(/&lt;/g, '<')
+
+/** cheerio can throw on adversarial markup. This runs before resolveOrganizer, outside the
+    try/catch deeper in createConversationFromInvite/createConversationFromEmail that emails the
+    organizer on failure — degrade to "no HTML body" instead of a silent, unnotified drop. */
+const convertHtmlBody = (htmlBody: string) => {
+  try {
+    return nonBlank(htmlToPlainText(undoXssCleanLtEscaping(htmlBody)))
+  } catch (err) {
+    logger.warn(`Email webhook: failed to convert HtmlBody to plain text: ${err}`)
+    return undefined
+  }
+}
 
 /**
  * Postmark normalizes From to a bare address (the display name travels separately in
@@ -142,7 +168,14 @@ const handleEvent = async (req, res) => {
 
     // Both paths below read the email body: the invite path fills gaps the .ics fields leave open,
     // the plain-email path reads it as the only source it has.
-    const body = typeof req.body?.TextBody === 'string' ? req.body.TextBody : undefined
+    const textBody = nonBlank(req.body?.TextBody)
+    const htmlBody = nonBlank(req.body?.HtmlBody)
+    const htmlAsText = htmlBody ? convertHtmlBody(htmlBody) : undefined
+    // Keep both rather than letting a non-blank TextBody win outright: some senders (e.g. a Zoom
+    // webinar relay) put only a content-free stub in TextBody and the real details — including the
+    // meeting link — only in HtmlBody.
+    const bodyParts = [textBody, htmlAsText].filter((part): part is string => Boolean(part))
+    const body = bodyParts.length > 0 ? bodyParts.join('\n\n') : undefined
 
     // A header, not body text, so it's safe for resolveOrganizer to trust the same way as
     // fromAddress — see InboundInvite.replyToAddress. Unlike From, Postmark does not normalize
