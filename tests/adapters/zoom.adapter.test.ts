@@ -2329,44 +2329,39 @@ describe('zoom adapter tests', () => {
         adapter.chatChannels = [{ name: 'participant', direction: Direction.OUTGOING }]
       })
 
-      it('sends poll as formatted text with URL when nextspace platform is set and NEXTSPACE_URL is configured', async () => {
-        const chatChannel = await Channel.create({ name: 'chat', passcode: 'chat-pass' })
-        const transcriptChannel = await Channel.create({ name: 'transcript', passcode: 'trans-pass' })
-        conversation.channels.push(chatChannel, transcriptChannel)
+      it('sends poll as formatted text using the stored participant link', async () => {
         conversation.platforms = ['nextspace']
+        conversation.eventLinks = {
+          nextspace: {
+            participant: { url: 'https://nextspace.example.com/assistant/?conversationId=stored', label: 'Participant link' }
+          }
+        }
         await conversation.save()
         ;(fetch as jest.Mock).mockResolvedValue({ status: httpStatus.OK, json: jest.fn() })
-        const restore = jest.replaceProperty(config, 'nextspaceUrl', 'https://nextspace.example.com')
 
         await adapter.sendMessage(pollMessage)
-
-        restore.restore()
 
         expect(fetch).toHaveBeenCalledTimes(1)
         const sentBody = JSON.parse((fetch as jest.Mock).mock.calls[0][1].body)
         expect(sentBody.message).toEqual(
-          `🗳️ Favorite framework?\nCast your vote!\nhttps://nextspace.example.com/assistant?conversationId=${conversation._id.toString()}&channel=transcript%2Ctrans-pass&channel=chat%2Cchat-pass`
+          `🗳️ Favorite framework?\nCast your vote!\nhttps://nextspace.example.com/assistant/?conversationId=stored`
         )
       })
 
       it('does not send poll when conversation does not have nextspace platform', async () => {
         conversation.platforms = []
         await conversation.save()
-        const restore = jest.replaceProperty(config, 'nextspaceUrl', 'https://nextspace.example.com')
+
         await adapter.sendMessage(pollMessage)
-        restore.restore()
 
         expect(fetch).not.toHaveBeenCalled()
       })
 
-      it('does not send poll when NEXTSPACE_URL is not configured', async () => {
+      it('does not send poll when nextspace is a platform but no participant link is stored', async () => {
         conversation.platforms = ['nextspace']
         await conversation.save()
 
-        const restore = jest.replaceProperty(config, 'nextspaceUrl', undefined)
-
         await adapter.sendMessage(pollMessage)
-        restore.restore()
 
         expect(fetch).not.toHaveBeenCalled()
       })

@@ -133,7 +133,7 @@ export default verify({
          the NextSpace server never sees the token in its access logs and the
          token can't leak via the Referer header. The frontend reads it from
          window.location.hash on the client side. */
-      const url = `${config.appHost}/events/new#token=${encodeURIComponent(token)}`
+      const url = `${config.adminAppHost}/events/new#token=${encodeURIComponent(token)}`
       /* The blocks array is the interactive Block Kit UI (section + button).
          The message field is plain-text fallback for push notifications and
          screen readers; Slack requires it whenever blocks are present.
@@ -143,7 +143,7 @@ export default verify({
       return [
         {
           visible: true,
-          message: `Let's set up your event! Open NextSpace: ${config.appHost}/events/new`,
+          message: `Let's set up your event! Open NextSpace: ${config.adminAppHost}/events/new`,
           messageType: 'text',
           channels: setupChannel ? [setupChannel] : [],
           parent: parentMessageId,
@@ -159,7 +159,7 @@ export default verify({
     return [
       {
         visible: true,
-        message: `Let's set up your event! Open NextSpace to continue: ${config.appHost}/events/new`,
+        message: `Let's set up your event! Open NextSpace to continue: ${config.adminAppHost}/events/new`,
         messageType: 'text',
         channels: setupChannel ? [setupChannel] : [],
         parent: parentMessageId

@@ -1098,13 +1098,12 @@ describe('emailSetup.service', () => {
 
       expect(sendOnDemandEventSpy).toHaveBeenCalledWith(
         organizer.email,
+        expect.objectContaining({ _id: conversation!._id }),
         expect.objectContaining({
-          eventPageUrl: expect.stringContaining(conversation!._id.toString()),
-          moderatorUrl: expect.stringContaining(conversation!._id.toString()),
-          participantUrl: expect.stringContaining(conversation!._id.toString()),
-          presentationUrl: expect.stringContaining(conversation!._id.toString())
-        }),
-        expect.anything()
+          moderator: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) }),
+          participant: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) }),
+          presentation: expect.objectContaining({ url: expect.stringContaining(conversation!._id.toString()) })
+        })
       )
     })
 

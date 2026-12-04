@@ -14,6 +14,8 @@ import { ConversationDocument } from '../../models/conversation.model.js'
 import { TopicDocument } from '../../models/topic.model.js'
 import { getConversationType } from '../../conversations/index.js'
 import adapterTypes from '../../adapters/index.js'
+import platformRegistry from '../../platforms/index.js'
+import { EventLink } from '../../platforms/types.js'
 import resolveConversationType from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
@@ -41,7 +43,19 @@ import {
 export { updateTranscriptStatus }
 
 const returnFields =
-  'name slug locked owner createdAt active draft conversationType platforms scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
+  'name slug locked owner createdAt active draft conversationType platforms eventLinks scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
+
+/* Platform-agnostic: for each platform present on the conversation, ask it for links and store
+   whatever it returns under its own name. No knowledge here of why a platform did or didn't
+   return anything (see each Platform's own buildEventLinks for that), only whether it did. */
+async function buildEventLinksForConversation(conversation): Promise<Record<string, Record<string, EventLink>> | undefined> {
+  const result: Record<string, Record<string, EventLink>> = {}
+  for (const platformName of conversation.platforms ?? []) {
+    const links = platformRegistry[platformName]?.buildEventLinks?.(conversation)
+    if (links) result[platformName] = links
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
 /* A Draft conversation can no longer be edited once its scheduled start time is imminent;
    past this point the owner should create a new event rather than editing this one. */
 const draftEditLockoutMs = 6 * 60 * 1000 // 6 minutes
@@ -258,6 +272,13 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
   // emailSetup.service.ts/organizerConfirmation.service.ts) is left unstarted here; whatever
   // clears the Draft flag later is responsible for starting it, the same way confirming a
   // scheduled one is what reschedules its timers instead of this function doing it up front.
+
+  const eventLinks = await buildEventLinksForConversation(conversation)
+  if (eventLinks) {
+    conversation.eventLinks = eventLinks
+    conversation.markModified('eventLinks') // Mongoose won't detect changes inside a Mixed field without this
+    await conversation.save()
+  }
   return conversation
 }
 
@@ -621,6 +642,14 @@ const updateConversation = async (conversationBody, user) => {
   const wasDraft = conversationDoc!.draft
 
   conversationDoc!.draft = isConversationDraft(conversationDoc!)
+
+  /* Rebuilt on every update, not just when platforms/channels look like they changed: cheap today
+     (pure string building), and unconditional is simpler and safer than enumerating every field
+     that could affect a platform's links. Set (not conditionally skipped) even when undefined, so
+     removing the last link-having platform actually clears a previously-stored value instead of
+     leaving it stale. */
+  conversationDoc!.eventLinks = await buildEventLinksForConversation(conversationDoc!)
+  conversationDoc!.markModified('eventLinks') // Mongoose won't detect changes inside a Mixed field without this
 
   await conversationDoc!.save()
 
