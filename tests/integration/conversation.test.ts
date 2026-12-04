@@ -2113,7 +2113,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationOne._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       // Verify conversation is deleted from database
       const deletedConversation = await Conversation.findById(conversationWithChannels._id)
@@ -2142,7 +2142,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationTwo._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       const deletedConversation = await Conversation.findById(conversationTwo._id)
       expect(deletedConversation).toBeNull()
@@ -2172,7 +2172,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${activeConversation._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       // Verify stop methods were called
       expect(mockStop).toHaveBeenCalled()
@@ -2207,7 +2207,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationWithResources._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       expect(deleteCollectionSpy).toHaveBeenCalledWith(conversationWithResources._id.toString())
       expect(rmSyncSpy).toHaveBeenCalled()
@@ -2241,7 +2241,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${ragConversation._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       expect(transcriptSpy).toHaveBeenCalled()
       transcriptSpy.mockRestore()
@@ -2257,7 +2257,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conv._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       expect(memberBioSpy).toHaveBeenCalledWith(conv._id.toString())
       memberBioSpy.mockRestore()
@@ -2276,7 +2276,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conv._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       const remaining = await ConversationMembership.countDocuments({ conversation: conv._id })
       expect(remaining).toBe(0)
@@ -2313,7 +2313,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${otherConversation._id}`)
         .set('Authorization', `Bearer ${userTwoAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       const conversation = await Conversation.findById(otherConversation._id)
       expect(conversation).toBeNull()
@@ -2335,7 +2335,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationOne._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       // Verify follower is deleted
       const followers = await Follower.find({ conversation: conversationOne._id })
@@ -2356,7 +2356,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationOne._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       // Verify channels are deleted
       const channels = await Channel.find({ name: 'channel1' })
@@ -2386,7 +2386,7 @@ describe('Conversation routes', () => {
         .delete(`/v1/conversations/${conversationWithAdapters._id}`)
         .set('Authorization', `Bearer ${userOneAccessToken}`)
         .send()
-        .expect(httpStatus.OK)
+        .expect(httpStatus.NO_CONTENT)
 
       // Verify adapters are deleted
       const adapters = await Adapter.find({ conversation: conversationWithAdapters._id })

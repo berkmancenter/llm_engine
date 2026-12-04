@@ -1393,7 +1393,7 @@ describe('deleting Unpacker rows with the transcript they quote', () => {
     await request(app)
       .delete(`/v1/conversations/${conversation._id}`)
       .set('Authorization', `Bearer ${userOneAccessToken}`)
-      .expect(httpStatus.OK)
+      .expect(httpStatus.NO_CONTENT)
 
     await expectOnlyOtherEventRowsLeft(otherEvent)
   })
@@ -1405,7 +1405,7 @@ describe('deleting Unpacker rows with the transcript they quote', () => {
     await request(app)
       .delete(`/v1/conversations/${conversation._id}`)
       .set('Authorization', `Bearer ${userOneAccessToken}`)
-      .expect(httpStatus.OK)
+      .expect(httpStatus.NO_CONTENT)
 
     expect(await Agent.countDocuments({ conversation: conversation._id })).toBe(0)
   })

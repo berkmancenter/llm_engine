@@ -48,7 +48,7 @@ const allPublic = catchAsync(async (req, res) => {
 })
 const deleteConversation = catchAsync(async (req, res) => {
   await conversationService.deleteConversation(req.params.conversationId, req.user)
-  res.status(httpStatus.OK).send()
+  res.status(httpStatus.NO_CONTENT).send()
 })
 const patchConversationAgent = catchAsync(async (req, res) => {
   const agent = await conversationService.patchConversationAgent(
