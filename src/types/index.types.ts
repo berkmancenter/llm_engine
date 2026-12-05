@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import mongoose from 'mongoose'
 import type { HideContext } from '../utils/messageVisibility.js'
+import type { EventLink } from '../platforms/types.js'
 
 /* What a generated output (summary, artifact version, recap card) was built from, recorded when it is written.
    Absent on anything generated before this existed: treat that as "unknown", never as clean. Private on every
@@ -90,13 +91,6 @@ export interface InboundEmail {
   /* Same meaning as InboundInvite.fromDomainSigned — see resolveOrganizer in
      emailSetup.service.ts. */
   fromDomainSigned?: boolean
-}
-
-export interface OnDemandEventUrls {
-  eventPageUrl: string
-  moderatorUrl?: string
-  participantUrl: string
-  presentationUrl: string
 }
 
 export interface PaginateResults<T> {
@@ -483,6 +477,15 @@ export interface IOrganizerConfirmation {
 
 // Every conversation type that records a live transcript stores it in a channel with this name
 export const TRANSCRIPT_CHANNEL = 'transcript' as const
+/* Live here (a leaf module), not in eventAssistant.ts: these describe channels eventAssistant
+   declares, but they're used far beyond it (zoom.ts, nextspace.ts, transcript.service.ts, ...),
+   and a leaf-level consumer needs to reference them without importing conversations/ back
+   through adapters/, which risks a circular import. */
+export const PARTICIPANT_CHANNEL = 'participant' as const
+export const MODERATOR_CHANNEL = 'moderator' as const
+export const CHAT_CHANNEL = 'chat' as const
+export const IMAGE_GEN_CHANNEL = 'image-gen' as const
+export const PREGAME_CHANNEL = 'pregame' as const
 
 export const ChannelZodSchema = z.object({
   name: z.string(),
@@ -834,6 +837,9 @@ export interface IConversation {
   description?: string
   conversationType?: string
   platforms?: string[]
+  /* Platform name -> link key -> EventLink, built by src/platforms/*.ts (see Platform.buildEventLinks).
+     Absent entirely when no platform present had anything to distribute (see createConversation). */
+  eventLinks?: Record<string, Record<string, EventLink>>
   moderators?: Profile[]
   presenters?: Profile[]
   followers: Array<IFollower>

@@ -7,7 +7,8 @@ import {
   ConversationHistory,
   IChannel,
   IMessage,
-  PromptOption
+  PromptOption,
+  PREGAME_CHANNEL
 } from '../../types/index.types.js'
 import buildCheckinResponses from './checkinHandler.js'
 import { DeclineReason } from '../helpers/interventionHandler.js'
@@ -30,7 +31,6 @@ import handleUnpackRequest, { isUnpackRequest, validateUnpackRequest } from './u
 import { checkBotIntent, matchBotMention, normalizeBotMention } from '../helpers/intentChecks.js'
 import { loadGoal } from '../../goals/loader.js'
 import { GROUP_CHAT_CHANNELS, isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
-import { PREGAME_CHANNEL } from '../../conversations/eventAssistant.js'
 import { findMessages } from '../../utils/messageVisibility.js'
 import findWarmUpAnswers from '../helpers/warmUpAnswers.js'
 import getConversationHistory from '../helpers/getConversationHistory.js'

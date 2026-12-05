@@ -11,7 +11,7 @@ import { TopicDocument } from '../../models/topic.model.js'
 import userService from '../user.service.js'
 import topicService from '../topic.service.js'
 import emailService from '../email.service.js'
-import eventUrls from '../eventUrls.service.js'
+import { EventLink } from '../../platforms/types.js'
 import conversationService from '../conversation.service/index.js'
 import plannerService from './planner.service.js'
 import organizerConfirmationService from './organizerConfirmation.service.js'
@@ -185,7 +185,7 @@ const CONFIRM_ORGANIZER_PATH = '/confirm-organizer'
  */
 const sendOrganizerConfirmationReply = async (to: string | undefined, conversation) => {
   const { token, expiresAt } = await organizerConfirmationService.mintConfirmation(conversation)
-  const confirmUrl = `${config.appHost}${CONFIRM_ORGANIZER_PATH}?token=${token}`
+  const confirmUrl = `${config.adminAppHost}${CONFIRM_ORGANIZER_PATH}?token=${token}`
   await emailService.sendOrganizerConfirmationEmail(to, conversation, confirmUrl, expiresAt)
 }
 
@@ -366,22 +366,20 @@ const onDemandTiming = (
 /* Shared by a freshly-created conversation and an already-active one found by Zoom link below.
    Reads channels back from the database with populate rather than off the in-memory document:
    this avoids depending on whether Mongoose's in-memory array still holds the full Channel
-   documents createConversation just pushed, or only their ids. */
+   documents createConversation just pushed, or only their ids. eventLinks is kept current by
+   conversation.service on every create/update, so this just reads it — no live fallback build. */
 const sendOnDemandReply = async (
   organizerEmail: string | undefined,
-  conversation: { _id: string | { toString(): string }; scheduledTime?: Date }
+  conversation: {
+    _id: string | { toString(): string }
+    conversationType?: string
+    scheduledTime?: Date
+    eventLinks?: Record<string, Record<string, EventLink>>
+  }
 ) => {
   const populated = (await Conversation.findById(conversation._id).populate('channels')) ?? conversation
-  await emailService.sendOnDemandEventEmail(
-    organizerEmail,
-    {
-      eventPageUrl: eventUrls.eventPageUrl(populated),
-      moderatorUrl: eventUrls.moderatorUrl(populated),
-      participantUrl: eventUrls.participantUrl(populated),
-      presentationUrl: eventUrls.presentationUrl(populated)
-    },
-    { joinAt: conversation.scheduledTime }
-  )
+  const links = populated.eventLinks?.nextspace ?? {}
+  await emailService.sendOnDemandEventEmail(organizerEmail, populated, links)
 }
 
 /**

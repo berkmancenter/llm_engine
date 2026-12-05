@@ -92,8 +92,8 @@ describe('eventSetup respond()', () => {
     const actionsBlock = (blocks as Block[]).find((b): b is ActionsBlock => b.type === 'actions') as ActionsBlock
     expect(actionsBlock).toBeDefined()
     const buttonUrl: string = actionsBlock.elements[0].url
-    expect(buttonUrl).toContain(`${config.appHost}/events/new#token=`)
-    expect(buttonUrl).not.toContain(`${config.appHost}/events/new?token=`)
+    expect(buttonUrl).toContain(`${config.adminAppHost}/events/new#token=`)
+    expect(buttonUrl).not.toContain(`${config.adminAppHost}/events/new?token=`)
 
     const match = buttonUrl.match(/#token=([A-Za-z0-9._-]+)/)
     expect(match).not.toBeNull()
@@ -140,7 +140,7 @@ describe('eventSetup respond()', () => {
     const responses = await eventSetup.respond.call(buildContext(), { messages: [] }, msg, alwaysSetupIntent)
 
     const text: string = responses[0].message
-    expect(text).toContain(`${config.appHost}/events/new`)
+    expect(text).toContain(`${config.adminAppHost}/events/new`)
     expect(text).not.toMatch(/token=/)
     /* No Block Kit blocks for non-Slack messages — other adapters don't
        understand Slack's block format. */
@@ -173,7 +173,7 @@ describe('eventSetup respond()', () => {
     const responses = await eventSetup.respond.call(buildContext(), { messages: [] }, msg, alwaysSetupIntent)
 
     const text: string = responses[0].message
-    expect(text).toContain(`${config.appHost}/events/new`)
+    expect(text).toContain(`${config.adminAppHost}/events/new`)
     expect(text).not.toMatch(/token=/)
     expect(responses[0].blocks).toBeUndefined()
   })

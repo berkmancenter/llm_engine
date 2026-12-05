@@ -21,6 +21,7 @@ import transcript from '../../src/agents/helpers/transcript.js'
 import agentDispatcher from '../../src/jobs/agentDispatcher.js'
 import userService from '../../src/services/user.service.js'
 import analyticsSources from '../../src/services/analyticsSources/index.js'
+import nextspace from '../../src/platforms/nextspace.js'
 
 jest.mock('agenda')
 setupIntTest()
@@ -1087,6 +1088,70 @@ describe('Conversation service methods', () => {
     })
   })
 
+  describe('createConversation() eventLinks', () => {
+    beforeEach(async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+    })
+
+    const baseParams = () => ({
+      name: 'Linked Event',
+      topicId: topicOne._id.toString(),
+      scheduledTime: new Date(Date.now() + 3600000)
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test('persists whatever a present platform returns, keyed by its name', async () => {
+      const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+      jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toEqual({ nextspace: links })
+    })
+
+    test('leaves eventLinks unset when the platform returns nothing', async () => {
+      jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(undefined as never)
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toBeUndefined()
+    })
+
+    test('leaves eventLinks unset, and never calls the platform, when nextspace is not among platforms', async () => {
+      const buildSpy = jest.spyOn(nextspace, 'buildEventLinks')
+
+      const conversation = await conversationService.createConversation(
+        { ...baseParams(), platforms: ['zoom'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toBeUndefined()
+      expect(buildSpy).not.toHaveBeenCalled()
+    })
+
+    test('also persists eventLinks for a join-now conversation (no scheduledTime)', async () => {
+      const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+      jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Join Now Event', topicId: topicOne._id.toString(), platforms: ['nextspace'] },
+        registeredUser
+      )
+
+      expect(conversation.eventLinks).toEqual({ nextspace: links })
+    })
+  })
+
   describe('createConversation() draft status', () => {
     beforeEach(async () => {
       await insertUsers([registeredUser])
@@ -1816,6 +1881,56 @@ describe('Conversation service methods', () => {
       )
       expect(result!.scheduledTime).toEqual(newStart)
       expect(result!.scheduledEndTime).toEqual(newEnd)
+    })
+
+    describe('eventLinks', () => {
+      afterEach(() => {
+        jest.restoreAllMocks()
+      })
+
+      test('builds and persists eventLinks when a platform update adds nextspace', async () => {
+        const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+        jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+          registeredUser
+        )
+
+        expect(result!.eventLinks).toEqual({ nextspace: links })
+      })
+
+      test('clears a stored platform entry when a platform update removes it, rather than leaving it stale', async () => {
+        const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+        jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+        await conversationService.updateConversation(
+          { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+          registeredUser
+        )
+
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), platforms: ['zoom'] },
+          registeredUser
+        )
+
+        expect(result!.eventLinks).toBeUndefined()
+      })
+
+      test('persists eventLinks on an unrelated update too, so it never drifts from current platforms/channels', async () => {
+        const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+        jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+        await conversationService.updateConversation(
+          { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+          registeredUser
+        )
+
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), name: 'Renamed' },
+          registeredUser
+        )
+
+        expect(result!.eventLinks).toEqual({ nextspace: links })
+      })
     })
 
     test('should save changes to moderators and speakers', async () => {

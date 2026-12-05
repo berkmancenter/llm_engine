@@ -111,7 +111,7 @@ const envVarsSchema = Joi.object()
       .description('minutes after which a password reset token expires'),
     HANDOFF_TOKEN_EXPIRATION_MINUTES: Joi.number()
       .default(60)
-      .description('minutes after which a Slack-to-NextSpace event-setup handoff token expires'),
+      .description('minutes after which a Slack-to-frontend event-setup handoff token expires'),
     INVITE_TOKEN_EXPIRATION_DAYS: Joi.number()
       .default(14)
       .description(
@@ -136,25 +136,17 @@ const envVarsSchema = Joi.object()
       'Random secret set as the password on the inbound email webhook Basic Auth (not a human password); rotate periodically'
     ),
     EMAIL_FROM: Joi.string().description('the from field in the emails sent by the app'),
-    APP_HOST: Joi.string().description('the host url for the frontend app'),
-    NEXTSPACE_URL: Joi.string().description(
-      'Base URL of the NextSpace frontend, used to generate links in external adapters'
+    ADMIN_APP_HOST: Joi.string().description(
+      'Base URL for admin/account-facing pages (login, signup, password reset, organizer confirmation, event editing)'
     ),
-    EVENT_PARTICIPANT_PATH: Joi.string()
-      .default('/assistant/')
-      .description("Path on APP_HOST for a participant's view of an event; override for a frontend that routes differently"),
-    EVENT_MODERATOR_PATH: Joi.string()
-      .default('/moderator/')
-      .description("Path on APP_HOST for a moderator's view of an event; override for a frontend that routes differently"),
-    EVENT_PRESENTATION_PATH: Joi.string()
-      .default('/present/')
-      .description(
-        'Path on APP_HOST for the presentation view of an event shown on a shared screen; override for a frontend that routes differently'
-      ),
+    NEXTSPACE_URL: Joi.string().description(
+      'Base URL of the NextSpace frontend; builds links for ' +
+        'a scheduled event (src/platforms/nextspace.ts). Unset: no NextSpace event links are built.'
+    ),
     INVITE_PATH: Joi.string()
       .default('/invite')
       .description(
-        'Path on APP_HOST for the member-invite set-password screen; the token rides in the query string, never the fragment, so it survives corporate link rewriters'
+        'Path on ADMIN_APP_HOST for the member-invite set-password screen; the token rides in the query string, never the fragment, so it survives corporate link rewriters'
       ),
     TRULY_RANDOM_PSEUDONYMS: Joi.string()
       .default('false')
@@ -403,16 +395,9 @@ const config = {
     siteId: envVars.MATOMO_SITE_ID
   },
   transcriptRetentionPeriod: envVars.TRANSCRIPT_RETENTION_PERIOD,
-  appHost: envVars.APP_HOST,
+  adminAppHost: envVars.ADMIN_APP_HOST,
   nextspaceUrl: envVars.NEXTSPACE_URL,
-  /* Paths appended to appHost when building an event's participant, moderator and
-     presentation links. The query string is llm_engine's own convention, so these paths
-     are the only part of those URLs a different frontend needs to change. */
-  eventUrlPaths: {
-    participant: envVars.EVENT_PARTICIPANT_PATH,
-    moderator: envVars.EVENT_MODERATOR_PATH,
-    presentation: envVars.EVENT_PRESENTATION_PATH
-  },
+  /* Path appended to adminAppHost. */
   invitePath: envVars.INVITE_PATH,
   trulyRandomPseudonyms: envVars.TRULY_RANDOM_PSEUDONYMS,
   DAYS_FOR_GOOD_REPUTATION: envVars.DAYS_FOR_GOOD_REPUTATION,
