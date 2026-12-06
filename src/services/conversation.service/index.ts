@@ -317,7 +317,7 @@ const createConversationFromType = async (params, user, { allowDraft = false } =
  * @returns {Promise<Conversation>}
  */
 const updateConversation = async (conversationBody, user) => {
-  let conversationDoc = await Conversation.findById(conversationBody.id).populate('topic')
+  let conversationDoc = await Conversation.findById(conversationBody.id).populate('topic').populate('channels')
   if (!conversationDoc) {
     throw new ApiError(httpStatus.NOT_FOUND, `Conversation with id ${conversationBody.id} not found`)
   }

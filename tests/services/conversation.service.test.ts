@@ -1931,6 +1931,17 @@ describe('Conversation service methods', () => {
 
         expect(result!.eventLinks).toEqual({ nextspace: links })
       })
+
+      test('channel passcodes make it into links built on update, not just on create', async () => {
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+          registeredUser
+        )
+
+        const participantUrl = result!.eventLinks?.nextspace?.participant?.url
+        expect(participantUrl).toContain('channel=transcript%2C')
+        expect(result!.eventLinks?.nextspace?.moderator?.url).toContain('channel=moderator%2C')
+      })
     })
 
     test('should save changes to moderators and speakers', async () => {
