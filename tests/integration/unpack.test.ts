@@ -130,6 +130,15 @@ function selectionIn(chunk, words = 'eats the') {
   }
 }
 
+function spanning(from, fromWords: string, to, toWords: string) {
+  return {
+    startMessageId: from._id.toString(),
+    startOffset: from.body.indexOf(fromWords),
+    endMessageId: to._id.toString(),
+    endOffset: to.body.indexOf(toWords) + toWords.length
+  }
+}
+
 function withPasscode(conversation, body) {
   return { transcriptPasscode: transcriptPasscodes.get(conversation._id.toString()), ...body }
 }
@@ -1551,14 +1560,18 @@ describe('POST /v1/unpack/:conversationId/share', () => {
     await addPrivateChat(conversation, berkie, userTwo)
     const { before, quoted } = await seedTranscript(conversation)
     await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
-    const spanning = {
+    const acrossTwoChunks = {
       startMessageId: before._id.toString(),
       startOffset: 0,
       endMessageId: quoted._id.toString(),
       endOffset: 10
     }
 
-    const res = await share(conversation, await cardFor(conversation, spanning, userTwoAccessToken), userTwoAccessToken)
+    const res = await share(
+      conversation,
+      await cardFor(conversation, acrossTwoChunks, userTwoAccessToken),
+      userTwoAccessToken
+    )
 
     expect(res.body.status).toBe('alreadyPosted')
     expect(await cardsIn(groupChat)).toHaveLength(1)
@@ -1877,6 +1890,20 @@ describe('POST /v1/unpack/:conversationId/share', () => {
       expect(afterUnhide.body).toMatchObject({ status: 'alreadyPosted', messageId: first.body.messageId })
     })
 
+    it("still marks the other overlapping cards when one card's request was already deleted", async () => {
+      const { conversation, berkie } = await createEvent()
+      await addPrivateChat(conversation, berkie, userTwo)
+      const { before, quoted } = await seedTranscript(conversation)
+      const first = await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
+      const orphanedCard = await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+      const otherCard = await cardFor(conversation, spanning(before, 'sets an', quoted, 'eats the'), userTwoAccessToken)
+      await UnpackRequest.deleteOne({ answerMessage: orphanedCard })
+
+      await moderationService.hideMessage(first.body.messageId, await moderator())
+
+      expect(await cardBody(otherCard)).toMatchObject({ sharingDisabled: true })
+    })
+
     it('marks a card made while the post is hidden, and never copies the mark to Group Chat', async () => {
       const { conversation, berkie } = await createEvent()
       await addPrivateChat(conversation, berkie, userTwo)
@@ -1894,12 +1921,6 @@ describe('POST /v1/unpack/:conversationId/share', () => {
     it("never blocks or marks the post author's other cards, so the author can't tell it was hidden", async () => {
       const { conversation } = await createEvent()
       const { before, quoted, after: afterChunk } = await seedTranscript(conversation)
-      const spanning = (from, fromWords: string, to, toWords: string) => ({
-        startMessageId: from._id.toString(),
-        startOffset: from.body.indexOf(fromWords),
-        endMessageId: to._id.toString(),
-        endOffset: to.body.indexOf(toWords) + toWords.length
-      })
       const first = await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
       const earlierCard = await cardFor(conversation, spanning(quoted, 'Then the', afterChunk, 'feature work'))
 

@@ -885,7 +885,11 @@ async function refreshSharingDisabled(
     conversationId,
     cards.flatMap(({ body }) => body.chunkIds)
   )
-  const blocked = cards.filter(({ _id, body }) => blocksCard(hiddenPosts, body, participantOf.get(_id.toString())!))
+  const blocked = cards.filter(({ _id, body }) => {
+    // Deleting old or cleared Unpacker data removes requests before cards, so a card can briefly have none
+    const participantId = participantOf.get(_id.toString())
+    return participantId !== undefined && blocksCard(hiddenPosts, body, participantId)
+  })
   const open = cards.filter((card) => !blocked.includes(card))
   await Message.updateMany({ _id: { $in: blocked.map(({ _id }) => _id) } }, { $set: { 'body.sharingDisabled': true } })
   await Message.updateMany({ _id: { $in: open.map(({ _id }) => _id) } }, { $unset: { 'body.sharingDisabled': 1 } })
