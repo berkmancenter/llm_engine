@@ -15,7 +15,8 @@ import { HIDEABLE_CHANNELS, HideContext, inHideableChannel, loadHideContext } fr
  *
  * Hidden messages stay visible to admins (flagged) and to their own author (shadow-hide); everyone
  * else stops seeing them, replies included. The rules live in utils/messageVisibility.ts; this file
- * only changes state and tells clients which concrete message ids changed.
+ * only changes state and tells clients which concrete message ids changed. Hiding or unhiding one
+ * message also updates the share buttons on Unpacker cards whose passage overlaps it.
  *
  * ADAPTERS CANNOT BE RECALLED. A message that was already forwarded to an external platform
  * (Slack, Zoom, ...) before it was hidden stays visible there; hiding only affects what this

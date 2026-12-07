@@ -153,9 +153,10 @@ router
  *       answer is also saved on the participant's card as `groupChatShare`. Sharing a card that was
  *       already posted from the same card answers `status: sent` with the existing post's ID. Each participant
  *       can post to Group Chat once every 2 minutes per event, counted from their last post that went
- *       through; an alreadyPosted answer doesn't count. A share during the pre-event window, when participants
- *       can join before the event starts, is refused with eventNotStarted, and a share after the event ends is
- *       refused with eventEnded.
+ *       through; an alreadyPosted answer doesn't count. Each server process keeps its own count, so a
+ *       deployment that runs several processes applies the limit per process. A share during the pre-event
+ *       window, when participants can join before the event starts, is refused with eventNotStarted, and a
+ *       share after the event ends is refused with eventEnded.
  *     tags: [Unpack]
  *     security:
  *       - bearerAuth: []
