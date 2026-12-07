@@ -5,6 +5,7 @@ import { Conversation, Message, ModerationEvent, User } from '../models/index.js
 import ApiError from '../utils/ApiError.js'
 import { roleRights } from '../config/roles.js'
 import websocketGateway from '../websockets/websocketGateway.js'
+import unpackService from './unpack.service.js'
 import { HIDEABLE_CHANNELS, HideContext, inHideableChannel, loadHideContext } from '../utils/messageVisibility.js'
 
 /**
@@ -14,7 +15,8 @@ import { HIDEABLE_CHANNELS, HideContext, inHideableChannel, loadHideContext } fr
  *
  * Hidden messages stay visible to admins (flagged) and to their own author (shadow-hide); everyone
  * else stops seeing them, replies included. The rules live in utils/messageVisibility.ts; this file
- * only changes state and tells clients which concrete message ids changed.
+ * only changes state and tells clients which concrete message ids changed. Hiding or unhiding one
+ * message also updates the share buttons on Unpacker cards whose passage overlaps it.
  *
  * ADAPTERS CANNOT BE RECALLED. A message that was already forwarded to an external platform
  * (Slack, Zoom, ...) before it was hidden stays visible there; hiding only affects what this
@@ -119,6 +121,14 @@ const setMessageHidden = async (messageId, requester, hidden: boolean, reason?: 
       },
       () => Message.updateOne({ _id: message._id }, { $set: { hiddenByAdmin: wasFlagged } })
     )
+  }
+  if (wasFlagged !== hidden) {
+    try {
+      await unpackService.refreshSharingDisabled(conversationId, message._id)
+    } catch (error) {
+      // The hide is saved and recorded, so it stands; only the cards' share buttons are out of date
+      logger.error(`Could not update Unpacker cards after hiding message ${message._id}`, error)
+    }
   }
   await announce(conversationId, before, after)
 
