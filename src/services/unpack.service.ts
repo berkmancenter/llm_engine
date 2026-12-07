@@ -27,12 +27,12 @@ import {
   UNPACK_PASSAGE_MAX_CHARACTERS
 } from '../agents/helpers/unpackPassage.js'
 import { getConversationType } from '../conversations/index.js'
-import { CHAT_CHANNEL } from '../conversations/eventAssistant.js'
 import isPreEventWindowOpen from './conversation.service/preEventWindow.js'
 import schedule from '../jobs/schedule.js'
 import messageService, { agentResponseToMessageData } from './message.service.js'
 import { resolveDisplayName } from './user.service.js'
 import {
+  CHAT_CHANNEL,
   IUnpackPassageExplanation,
   ReadyUnpackPassageExplanation,
   UnpackDestination,
