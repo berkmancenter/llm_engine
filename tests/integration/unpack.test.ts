@@ -711,6 +711,17 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       expect(res.body.reason).toBe('selectionTooLong')
     })
 
+    it('reports too many chunks, not too much text, for three chunks with a long one in the middle', async () => {
+      const { conversation } = await createEvent()
+      const first = await saveChunk(conversation, 'Every team sets a target.', 90)
+      await saveChunk(conversation, `${'word '.repeat(UNPACK_PASSAGE_MAX_CHARACTERS / 4)}end.`, 60)
+      const last = await saveChunk(conversation, 'Then the arguing starts.', 30)
+
+      const res = await preview(conversation, spanning(first, 'Every', last, 'starts')).expect(httpStatus.BAD_REQUEST)
+
+      expect(res.body.reason).toBe('tooManyPassages')
+    })
+
     it('accepts a short passage spread across many chunks with no words in them', async () => {
       const { conversation } = await createEvent()
       const first = await saveChunk(conversation, 'Missing it eats the error budget.', 3000)

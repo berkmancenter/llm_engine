@@ -148,7 +148,7 @@ function selectionError(reason: string, message: string) {
   return unpackError(httpStatus.BAD_REQUEST, reason, message)
 }
 
-export const selectionTooLong = () =>
+const selectionTooLong = () =>
   selectionError('selectionTooLong', `The passage is over ${UNPACK_PASSAGE_MAX_CHARACTERS} characters.`)
 
 export const tooManyPassages = () =>
