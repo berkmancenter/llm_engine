@@ -1243,6 +1243,26 @@ describe('POST /v1/unpack/:conversationId/send', () => {
       expect(await Message.findOne({ channels: privateChat.name, body: { $regex: /couldn't unpack/ } })).not.toBeNull()
     })
 
+    it('tells the participant when a pending send spans more chunks than one ask can unpack', async () => {
+      const { conversation, privateChat } = await createEvent()
+      const { before, quoted, after } = await seedTranscript(conversation)
+      const previewed = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+      await settleBackgroundUnpacks()
+      mockGetChatPromptResponse.mockClear()
+      // Send refuses this range up front, so only a send left pending from before the limit existed can hold it
+      await UnpackRequest.updateOne(
+        { _id: previewed.body.askId },
+        { destinations: ['privateChat'], range: spanning(before, 'Every', after, 'stops') }
+      )
+
+      await runPendingCheck(previewed.body.askId, 1)
+
+      expect(schedule.unpackPendingAsk).not.toHaveBeenCalled()
+      expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+      expect(await cardsIn(privateChat)).toHaveLength(0)
+      expect(await Message.findOne({ channels: privateChat.name, body: { $regex: /couldn't unpack/ } })).not.toBeNull()
+    })
+
     it('does nothing when the card was already posted', async () => {
       const { conversation, privateChat } = await createEvent()
       const { quoted } = await seedTranscript(conversation)
