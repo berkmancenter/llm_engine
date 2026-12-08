@@ -2,6 +2,7 @@ import request from 'supertest'
 import httpStatus from 'http-status'
 import setupIntTest from '../utils/setupIntTest.js'
 import app from '../../src/app.js'
+import { UNPACK_MAX_PASSAGES, UNPACK_PASSAGE_MAX_CHARACTERS } from '../../src/agents/helpers/unpackPassage.js'
 
 setupIntTest()
 
@@ -73,6 +74,16 @@ describe('OpenAPI route', () => {
       )
       expect(schemas.UnpackExplanation.properties.mode.enum).toEqual(['passage'])
       expect(schemas.UnpackExplanation.properties).not.toHaveProperty('requestMessage')
+    })
+
+    test('states the same Unpacker selection limits the server enforces', async () => {
+      const res = await request(app).get('/v1/openapi.json').expect(httpStatus.OK)
+      const { UnpackSelection, UnpackError } = res.body.components.schemas
+      const characters = UNPACK_PASSAGE_MAX_CHARACTERS.toLocaleString('en-US')
+
+      expect(UnpackSelection.description).toContain(`at most ${UNPACK_MAX_PASSAGES} transcript chunks`)
+      expect(UnpackSelection.description).toContain(`at most ${characters} characters`)
+      expect(UnpackError.properties.reason.description).toContain(`more than ${UNPACK_MAX_PASSAGES} transcript chunks`)
     })
 
     test('describes the catch-up summary and refusal message bodies', async () => {
