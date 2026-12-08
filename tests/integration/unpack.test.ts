@@ -37,6 +37,7 @@ const { default: JobHandlers } = await import('../../src/jobs/handlers/index.js'
 const { UNPACK_GROUP_CHAT_POST_WINDOW_MS, UNPACK_MODEL_CALLS_PER_MINUTE, UNPACK_TIMING, settleBackgroundUnpacks } =
   await import('../../src/services/unpack.service.js')
 const { default: transcript } = await import('../../src/agents/helpers/transcript.js')
+const { UNPACK_MAX_PASSAGES, UNPACK_PASSAGE_MAX_CHARACTERS } = await import('../../src/agents/helpers/unpackPassage.js')
 const { default: Adapter, setAdapterTypes } = await import('../../src/models/adapter.model.js')
 const { default: defaultAdapterTypes } = await import('../../src/adapters/index.js')
 const { Direction } = await import('../../src/types/index.types.js')
@@ -686,6 +687,27 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
         endOffset: 3
       }).expect(httpStatus.BAD_REQUEST)
 
+      expect(res.body.reason).toBe('tooManyPassages')
+    })
+
+    it('refuses a selection that spans more transcript chunks than one ask can unpack, before calling the AI model', async () => {
+      const { conversation } = await createEvent()
+      const { before, after } = await seedTranscript(conversation)
+
+      const res = await preview(conversation, spanning(before, 'Every', after, 'stops')).expect(httpStatus.BAD_REQUEST)
+
+      expect(res.body.reason).toBe('tooManyPassages')
+      expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+    })
+
+    it('refuses two chunks that hold more text than one passage can', async () => {
+      const { conversation } = await createEvent()
+      const longSentence = `${'word '.repeat(UNPACK_PASSAGE_MAX_CHARACTERS / 8)}end.`
+      const first = await saveChunk(conversation, longSentence, 60)
+      const second = await saveChunk(conversation, longSentence, 30)
+
+      const res = await preview(conversation, spanning(first, 'word', second, 'end')).expect(httpStatus.BAD_REQUEST)
+
       expect(res.body.reason).toBe('selectionTooLong')
     })
 
@@ -1035,6 +1057,16 @@ describe('POST /v1/unpack/:conversationId/send', () => {
     expect((await UnpackRequest.findOne({ passageKey: { $regex: `^${quoted._id}` } }))!.destinations).toEqual([])
   })
 
+  it('refuses a send that spans more transcript chunks than one ask can unpack', async () => {
+    const { conversation } = await createEvent()
+    const { before, after } = await seedTranscript(conversation)
+
+    const res = await send(conversation, spanning(before, 'Every', after, 'stops')).expect(httpStatus.BAD_REQUEST)
+
+    expect(res.body.reason).toBe('tooManyPassages')
+    expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
   it('keeps the card, and posts no second one, when posting fails after the card was saved', async () => {
     const { conversation, privateChat } = await createEvent()
     const { quoted } = await seedTranscript(conversation)
@@ -1280,7 +1312,8 @@ describe('POST /v1/unpack/:conversationId/send', () => {
   it('explains only the sent passage, starting no extra AI model calls for the chunks it touches', async () => {
     const { conversation } = await createEvent()
     const chunks: { _id: mongoose.Types.ObjectId }[] = []
-    for (let i = 0; i < 3; i += 1) chunks.push(await saveChunk(conversation, `Part ${i} of the point.`, 60 - i))
+    for (let i = 0; i < UNPACK_MAX_PASSAGES; i += 1)
+      chunks.push(await saveChunk(conversation, `Part ${i} of the point.`, 60 - i))
     const [first, last] = [chunks[0], chunks[chunks.length - 1]]
 
     await send(conversation, {

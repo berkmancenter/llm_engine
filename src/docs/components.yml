@@ -489,7 +489,9 @@ components:
       description: >-
         A passage of the live transcript. Offsets are JavaScript string positions (UTF-16 code units)
         into each transcript chunk's saved body; the end is exclusive. In a request this is what the
-        participant selected; in a response it is that selection widened to whole sentences.
+        participant selected; in a response it is that selection widened to whole sentences. A
+        selection covers at most 2 transcript chunks that hold words, and at most 2,000 characters
+        once widened.
       required:
         - startMessageId
         - startOffset
@@ -664,6 +666,7 @@ components:
             - offsetPastEnd
             - selectionBackwards
             - selectionTooLong
+            - tooManyPassages
             - unpackFailed
             - wrongPasscode
           description: >-
@@ -682,7 +685,8 @@ components:
             chunkNotInTranscript (400), a chunk ID is not in this event's transcript. offsetPastEnd
             (400), a position is past the end of its chunk. selectionBackwards (400), the selection
             starts after it ends or holds no words. selectionTooLong (400), the widened passage is
-            too long. unpackFailed (503), the AI model call failed or ran too long; trying again can work. Missing
+            too long. tooManyPassages (400), the selection spans more than 2 transcript chunks that hold
+            words. unpackFailed (503), the AI model call failed or ran too long; trying again can work. Missing
             or malformed fields are refused with 400 and no reason.
 
     Pseudonym:

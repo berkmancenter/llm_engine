@@ -19,11 +19,13 @@ import {
   getPassageContext,
   isUnpackerEnabled,
   selectionTooLong,
+  tooManyPassages,
   toPlainText,
   toSharedChatText,
   TRANSCRIPT_TEXT_CHUNKS,
   unpackError,
   UNPACK_CONTEXT_AFTER_SECONDS,
+  UNPACK_MAX_PASSAGES,
   UNPACK_PASSAGE_MAX_CHARACTERS
 } from '../agents/helpers/unpackPassage.js'
 import { getConversationType } from '../conversations/index.js'
@@ -194,13 +196,14 @@ async function loadEventForPosting(conversationId: mongoose.Types.ObjectId): Pro
 
 /**
  * Loads the transcript from one end of a selection to the other, in batches. It stops as soon as the chunks
- * between the ends hold more text than a passage can, so a huge selection is refused without loading all of it.
+ * between the ends hold more chunks or text than a passage can, so a huge selection is refused without loading all of it.
  */
 async function loadSelectedChunks(conversationId: mongoose.Types.ObjectId, ends): Promise<UnpackTranscriptChunk[]> {
   const times = ends.map(({ createdAt }) => createdAt.getTime())
   const endIds = new Set(ends.map(({ _id }) => _id.toString()))
   const chunks: UnpackTranscriptChunk[] = []
   let charactersBetween = 0
+  let chunksWithWordsBetween = 0
   for (;;) {
     const previous = chunks[chunks.length - 1]
     const batch = await findMessages(
@@ -217,8 +220,12 @@ async function loadSelectedChunks(conversationId: mongoose.Types.ObjectId, ends)
     )
     chunks.push(...batch)
     for (const chunk of batch) {
-      if (!endIds.has(chunk._id.toString())) charactersBetween += chunk.body.trim().length
+      if (endIds.has(chunk._id.toString())) continue
+      const characters = chunk.body.trim().length
+      charactersBetween += characters
+      if (characters > 0) chunksWithWordsBetween += 1
     }
+    if (chunksWithWordsBetween > UNPACK_MAX_PASSAGES) throw tooManyPassages()
     if (charactersBetween > UNPACK_PASSAGE_MAX_CHARACTERS) throw selectionTooLong()
     if (batch.length < UNPACK_CHUNK_BATCH) return chunks
   }

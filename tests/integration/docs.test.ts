@@ -69,7 +69,7 @@ describe('OpenAPI route', () => {
         expect.arrayContaining(['quote', 'whatTheyreSaying', 'headline', 'visual'])
       )
       expect(schemas.UnpackError.properties.reason.enum).toEqual(
-        expect.arrayContaining(['selectionTooLong', 'unpackFailed'])
+        expect.arrayContaining(['selectionTooLong', 'tooManyPassages', 'unpackFailed'])
       )
       expect(schemas.UnpackExplanation.properties.mode.enum).toEqual(['passage'])
       expect(schemas.UnpackExplanation.properties).not.toHaveProperty('requestMessage')

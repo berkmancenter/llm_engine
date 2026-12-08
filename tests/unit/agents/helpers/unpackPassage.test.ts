@@ -117,16 +117,25 @@ describe('buildPassage', () => {
       expect(passage.quote).toBe('Missing it eats the error budget.')
     })
 
-    it('spans chunks: the start sentence, every chunk in between, and the end sentence', () => {
+    it('spans two chunks: the start sentence and the end sentence', () => {
       const passage = buildPassage(
         transcript,
-        range(twoSentences, offsetOf(twoSentences.body, 'error'), closing, offsetOf(closing.body, 'whole'))
+        range(middle, offsetOf(middle.body, 'feature'), closing, offsetOf(closing.body, 'whole'))
       )
 
-      expect(passage.quote).toBe(
-        'Missing it eats the error budget. so feature work stops until reliability recovers That is the whole tradeoff.'
+      expect(passage.quote).toBe('so feature work stops until reliability recovers That is the whole tradeoff.')
+      expect(passage.pieces.map(({ chunk: { _id } }) => _id)).toEqual([middle._id, closing._id])
+    })
+
+    it('does not count a chunk with no words toward the passage limit', () => {
+      const silence = chunk('   ', 15)
+
+      const passage = buildPassage(
+        [twoSentences, middle, silence, closing],
+        range(middle, 0, closing, offsetOf(closing.body, 'whole'))
       )
-      expect(passage.pieces.map(({ chunk: { _id } }) => _id)).toEqual([twoSentences._id, middle._id, closing._id])
+
+      expect(passage.pieces.map(({ chunk: { _id } }) => _id)).toEqual([middle._id, closing._id])
     })
 
     it.each([
@@ -192,6 +201,19 @@ describe('buildPassage', () => {
       ['a selection of only spaces', range(twoSentences, 34, twoSentences, 35)]
     ])('rejects %s', (_name, selection) => {
       expect(reasonFor(selection)).toMatchObject({ status: 400, reason: 'selectionBackwards' })
+    })
+
+    it('rejects a selection that spans more chunks than one ask can unpack', () => {
+      const selection = range(twoSentences, offsetOf(twoSentences.body, 'error'), closing, offsetOf(closing.body, 'whole'))
+
+      expect(reasonFor(selection)).toMatchObject({ status: 400, reason: 'tooManyPassages' })
+    })
+
+    it('reports too many chunks before too many characters', () => {
+      const long = (secondsIn: number) => chunk(`${'word '.repeat(UNPACK_PASSAGE_MAX_CHARACTERS / 10)}end.`, secondsIn)
+      const chunks = [long(40), long(50), long(60)]
+
+      expect(reasonFor(range(chunks[0], 0, chunks[2], 4), chunks)).toMatchObject({ reason: 'tooManyPassages' })
     })
 
     it('rejects a passage longer than the limit after widening', () => {

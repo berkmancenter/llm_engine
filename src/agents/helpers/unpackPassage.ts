@@ -16,6 +16,8 @@ import {
 
 // Caps what one ask sends to the AI model and what one request can make the server load
 export const UNPACK_PASSAGE_MAX_CHARACTERS = 2000
+// Counts transcript chunks that hold words; a longer stretch is what the last-minute catch-up is for
+export const UNPACK_MAX_PASSAGES = 2
 // "Why it matters" often depends on where the speaker goes next, so the model also sees what follows
 export const UNPACK_CONTEXT_BEFORE_SECONDS = 120
 export const UNPACK_CONTEXT_AFTER_SECONDS = 60
@@ -149,6 +151,9 @@ function selectionError(reason: string, message: string) {
 export const selectionTooLong = () =>
   selectionError('selectionTooLong', `The passage is over ${UNPACK_PASSAGE_MAX_CHARACTERS} characters.`)
 
+export const tooManyPassages = () =>
+  selectionError('tooManyPassages', `The selection spans more than ${UNPACK_MAX_PASSAGES} transcript chunks.`)
+
 function sentenceStart(spans: ReturnType<typeof sentenceSpans>, text: string, offset: number): number {
   return spans.find(({ end }) => offset < end)?.start ?? text.length
 }
@@ -214,6 +219,7 @@ export function buildPassage(transcript: UnpackTranscriptChunk[], selection: Unp
     return from < to ? [{ chunk, from, to, text: text.slice(from, to) }] : []
   })
   if (pieces.length === 0) throw selectionError('selectionBackwards', 'The selection has no words in it.')
+  if (pieces.length > UNPACK_MAX_PASSAGES) throw tooManyPassages()
 
   const quote = pieces.map(({ text }) => text).join(' ')
   if (quote.length > UNPACK_PASSAGE_MAX_CHARACTERS) throw selectionTooLong()
