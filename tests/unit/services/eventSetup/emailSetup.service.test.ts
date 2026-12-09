@@ -663,6 +663,29 @@ describe('emailSetup.service', () => {
       expect(conversation!.name).toBe('Untitled event')
     })
 
+    it("strips Zoom's webinar-panelist-invite boilerplate, keeping only the real event name", async () => {
+      await insertUsers([newUser(`org@${allowedDomain}`)])
+
+      const conversation = await createConversationFromInvite(
+        buildInvite(
+          { summary: 'webinar host invited you to be a panelist for Climate Policy Forum' },
+          `org@${allowedDomain}`
+        )
+      )
+
+      expect(conversation!.name).toBe('Climate Policy Forum')
+    })
+
+    it('falls back to the placeholder name when the panelist-invite title has nothing after the boilerplate', async () => {
+      await insertUsers([newUser(`org@${allowedDomain}`)])
+
+      const conversation = await createConversationFromInvite(
+        buildInvite({ summary: 'webinar host invited you to be a panelist for' }, `org@${allowedDomain}`)
+      )
+
+      expect(conversation!.name).toBe('Untitled event')
+    })
+
     it('emails the organizer a link to the new event once creation succeeds', async () => {
       const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
 
@@ -1046,6 +1069,31 @@ describe('emailSetup.service', () => {
       )
 
       expect(conversation!.name).toBe('Design review')
+    })
+
+    it("strips Zoom's webinar-panelist-invite boilerplate from the subject, keeping only the real event name", async () => {
+      await insertUsers([newUser(`org@${allowedDomain}`)])
+
+      const conversation = await createConversationFromEmail(
+        buildEmail({ subject: 'webinar host invited you to be a panelist for Climate Policy Forum' }, `org@${allowedDomain}`)
+      )
+
+      expect(conversation!.name).toBe('Climate Policy Forum')
+    })
+
+    it('falls back to the sender/date name when the subject is only the panelist-invite boilerplate', async () => {
+      await insertUsers([newUser(`org@${allowedDomain}`)])
+      const now = new Date()
+      const expectedDate = `${now.getMonth() + 1}-${now.getDate()}-${String(now.getFullYear()).slice(-2)}`
+
+      const conversation = await createConversationFromEmail(
+        buildEmail(
+          { subject: 'webinar host invited you to be a panelist for', fromName: 'Chelsea Johnson' },
+          `org@${allowedDomain}`
+        )
+      )
+
+      expect(conversation!.name).toBe(`Chelsea Johnson Call ${expectedDate}`)
     })
 
     it('names the event from the sender display name and the date when the subject is empty', async () => {
