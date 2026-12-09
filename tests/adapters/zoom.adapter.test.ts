@@ -2329,7 +2329,7 @@ describe('zoom adapter tests', () => {
         adapter.chatChannels = [{ name: 'participant', direction: Direction.OUTGOING }]
       })
 
-      it('sends poll as formatted text using the stored participant link', async () => {
+      it('sends poll as formatted text using the stored participant link, when there is no shortUrl', async () => {
         conversation.platforms = ['nextspace']
         conversation.eventLinks = {
           nextspace: {
@@ -2346,6 +2346,26 @@ describe('zoom adapter tests', () => {
         expect(sentBody.message).toEqual(
           `🗳️ Favorite framework?\nCast your vote!\nhttps://nextspace.example.com/assistant/?conversationId=stored`
         )
+      })
+
+      it('prefers the stored shortUrl over the long participant link when one is stored', async () => {
+        conversation.platforms = ['nextspace']
+        conversation.eventLinks = {
+          nextspace: {
+            participant: {
+              url: 'https://nextspace.example.com/assistant/?conversationId=stored',
+              shortUrl: 'https://brk.mn/spring-report',
+              label: 'Participant link'
+            }
+          }
+        }
+        await conversation.save()
+        ;(fetch as jest.Mock).mockResolvedValue({ status: httpStatus.OK, json: jest.fn() })
+
+        await adapter.sendMessage(pollMessage)
+
+        const sentBody = JSON.parse((fetch as jest.Mock).mock.calls[0][1].body)
+        expect(sentBody.message).toEqual(`🗳️ Favorite framework?\nCast your vote!\nhttps://brk.mn/spring-report`)
       })
 
       it('does not send poll when conversation does not have nextspace platform', async () => {
