@@ -1,0 +1,20 @@
+// audit-ci.jsonc
+{
+  // $schema provides code completion hints to IDEs.
+  "$schema": "https://github.com/IBM/audit-ci/raw/main/docs/schema.json",
+  "allowlist": [
+    // GHSA-qmhq-mh7j-xr7c: mongodb driver SRV-record redirect vuln (CVE-2026-126837). Only
+    // exploitable via mongodb+srv:// connection strings under attacker-controlled DNS (GitHub's
+    // own advisory: "Applications using 'mongodb://' connection strings are not impacted") — we
+    // connect with a plain mongodb:// host-list string, never +srv. The real fix (mongodb driver
+    // >=7.8.0) requires a Mongoose 9 upgrade: Mongoose 8.x is hard-pinned to mongodb ~6.20.0, and
+    // that 6.x line was never patched. Revisit via the Mongoose 8->9 migration, then remove this
+    // and confirm with `yarn why mongodb` that agenda's and @langchain/mongodb's bundled copies
+    // cleared too.
+    //
+    // Note: audit-ci@7.1.0's object/NSPRecord allowlist notation ({id, active, expiry, notes})
+    // silently fails to match here — only the bare-string form works. Don't switch this to the
+    // object form without re-verifying (`yarn audit:critical` should pass) first.
+    "GHSA-qmhq-mh7j-xr7c"
+  ]
+}
