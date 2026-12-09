@@ -161,6 +161,12 @@ export const resolveTopic = async (inboundInvite: InboundInvite, organizer): Pro
 // A missing title isn't worth rejecting the invite over: a renamable placeholder beats no event.
 const PLACEHOLDER_CONVERSATION_NAME = 'Untitled event'
 
+/* Zoom auto-generates this subject/title for a webinar panelist invite  */
+const WEBINAR_PANELIST_INVITE_PREFIX = /^webinar host invited you to be (?:a )?panelists? for\s*/i
+
+const stripWebinarPanelistBoilerplate = (title: string): string =>
+  title.trim().replace(WEBINAR_PANELIST_INVITE_PREFIX, '').trim()
+
 /**
  * Sets each feature to its own default (e.g. moderatorSupport: true, seriesHistory: false). Has
  * to be explicit: leaving `features` unset turns every feature off instead of using the defaults
@@ -302,7 +308,7 @@ export const createConversationFromInvite = async (inboundInvite: InboundInvite)
       organizer,
       topic,
       extracted,
-      name: invite.summary ?? PLACEHOLDER_CONVERSATION_NAME,
+      name: (invite.summary && stripWebinarPanelistBoilerplate(invite.summary)) || PLACEHOLDER_CONVERSATION_NAME,
       timing: { scheduledTime: invite.startDate, scheduledEndTime: invite.endDate },
       source: { inviteUid: invite.uid, ...pendingConfirmationSource(pendingOrganizerConfirmation) },
       referenceId: invite.uid,
@@ -333,7 +339,7 @@ const onDemandEventName = ({
   fromName?: string
   organizer: { username?: string; email?: string }
 }): string => {
-  const trimmedSubject = (subject ?? '').trim()
+  const trimmedSubject = stripWebinarPanelistBoilerplate(subject ?? '')
   if (trimmedSubject) return trimmedSubject
 
   const name = (fromName ?? '').trim() || topicService.organizerLabel(organizer)
