@@ -989,6 +989,18 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       expect(res.body).not.toHaveProperty('sentToPrivateChat')
     })
 
+    it('previews it as usual when the card lacks a field the preview needs', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      await Message.updateOne({ _id: cardId }, { $unset: { 'body.headline': 1 } })
+
+      const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      expect(res.body).not.toHaveProperty('sentToPrivateChat')
+      expect(res.body.explanation.headline).toBe(sections.headline)
+    })
+
     it('previews it as usual once the card is gone', async () => {
       const { conversation } = await createEvent()
       const { quoted } = await seedTranscript(conversation)

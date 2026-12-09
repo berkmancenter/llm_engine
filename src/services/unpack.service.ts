@@ -240,7 +240,10 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
   return (await findMessages(conversationId, 'admin', { _id: messageId }, { select: '_id', lean: true })).length > 0
 }
 
-/** This participant's saved Private Chat card for the passage, or null when they haven't sent it or it was deleted. */
+/**
+ * This participant's saved Private Chat card for the passage. Null when they haven't sent it, it was deleted, or it
+ * lacks a field the preview requires, so the preview is written as usual instead.
+ */
 async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passage: UnpackPassage) {
   const ask = await UnpackRequest.findOne({
     user: user._id,
@@ -256,7 +259,9 @@ async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passa
     { _id: ask.answerMessage },
     { select: 'body createdAt', lean: true }
   )
-  return card ? { ask, card } : null
+  const body: UnpackExplanation | undefined = card?.body
+  if (!body?.headline || !body.range) return null
+  return { ask, card }
 }
 
 const isDuplicateKey = (error) => error?.code === 11000
