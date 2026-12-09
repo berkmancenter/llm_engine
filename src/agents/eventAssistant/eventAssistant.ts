@@ -27,7 +27,12 @@ import getDefaultEventAssistantToolNames from './eventAssistantDefaultTools.js'
 import generateImageResponse from './imageGenerator.js'
 import { parseSlashCommands, hasCommand, extractMessageText, SlashCommand } from '../helpers/slashCommandParser.js'
 import generateMindMap from './mindMapGenerator.js'
-import handleUnpackRequest, { isUnpackRequest, validateUnpackRequest } from './unpackHandler.js'
+import handleUnpackRequest, {
+  handleTypedCatchUp,
+  isTypedCatchUp,
+  isUnpackRequest,
+  validateUnpackRequest
+} from './unpackHandler.js'
 import { checkBotIntent, matchBotMention, normalizeBotMention } from '../helpers/intentChecks.js'
 import { loadGoal } from '../../goals/loader.js'
 import { GROUP_CHAT_CHANNELS, isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
@@ -732,6 +737,10 @@ export default verify({
     const modifiedMessage = { ...userMessage }
     modifiedMessage.body = extractMessageText(userMessage)
 
+    if (!forceVisual && isTypedCatchUp(this.conversation, modifiedMessage, this.agentConfig?.botName)) {
+      return handleTypedCatchUp(this, modifiedMessage)
+    }
+
     return answerQuestion.call(this, modifiedMessage, filterModeratorHistory(conversationHistory), {
       ...options,
       forceVisual,
@@ -970,7 +979,9 @@ export default verify({
       topic: responses[0]?.topic
     }
     // Catch-ups skip the assistant's own model, so the trace would otherwise name the wrong one
-    if (isUnpackRequest(userMessage)) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
+    const replyType = (responses[0]?.message as { type?: string } | undefined)?.type
+    const catchUpCard = replyType === 'catch_up_summary' || replyType === 'catch_up_refused'
+    if (isUnpackRequest(userMessage) || catchUpCard) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
     return metadata
   }
 })

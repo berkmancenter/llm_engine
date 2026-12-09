@@ -120,9 +120,10 @@ describe('event assistant tool-aware classification prompt', () => {
     test.each([
       ['without tools', withoutTools],
       ['with tools', withTools]
-    ])('%s includes CATCHUP and UNANSWERABLE classifications', (_label, templates) => {
+    ])('%s includes CATCHUP, LAST_MINUTE_CATCHUP and UNANSWERABLE classifications', (_label, templates) => {
       const sys = templates.semanticClassificationSystem
-      expect(sys).toMatch(/CATCHUP.*General event summary requests/i)
+      expect(sys).toMatch(/\*\*CATCHUP\*\*.*whole event/i)
+      expect(sys).toMatch(/\*\*LAST_MINUTE_CATCHUP\*\*.*last minute/i)
       expect(sys).toMatch(/UNANSWERABLE.*Extremely rare/i)
     })
 

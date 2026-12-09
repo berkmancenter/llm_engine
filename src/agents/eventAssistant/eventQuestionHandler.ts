@@ -20,13 +20,15 @@ import {
 } from './buildEventAssistantToolSystemPrompt.js'
 import { VOICE_OUTPUT_RULES } from '../helpers/voiceDirectives.js' // used in no-tools path below
 import { isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
+import { canAnswerWithCatchUpCard, handleTypedCatchUp } from './unpackHandler.js'
 
 export enum QuestionClassification {
   ON_TOPIC_ANSWER = 'ON_TOPIC_ANSWER',
   ON_TOPIC_ASK_SPEAKER = 'ON_TOPIC_ASK_SPEAKER',
   UNANSWERABLE = 'UNANSWERABLE',
   OFF_TOPIC = 'OFF_TOPIC',
-  CATCHUP = 'CATCHUP'
+  CATCHUP = 'CATCHUP',
+  LAST_MINUTE_CATCHUP = 'LAST_MINUTE_CATCHUP'
 }
 
 export function buildLLMTemplates(
@@ -199,8 +201,13 @@ ${classificationDefaultBias}
 
 **Classifications:**
 
-**CATCHUP**: General event summary requests
-- Contains phrases like: "what did I miss", "catch me up", "what happened so far", "summarize"
+**LAST_MINUTE_CATCHUP**: Asks only what was just said, roughly the last minute (the user zoned out, stepped away briefly, or didn't hear something)
+- Examples: "what did I just miss", "sorry, what was that last bit?", "my audio cut out, what did they say?"
+- Not for recaps of the whole event or a longer stretch ("what's happened so far", "summarize the talk"): use CATCHUP
+- Not for questions about a specific point the speaker made: use ON_TOPIC_ANSWER
+
+**CATCHUP**: Summary requests covering the whole event or more than the last minute
+- Contains phrases like: "what did I miss", "catch me up on everything", "what happened so far", "summarize"
 - Asks for broad overview, not specific opinions
 
 ${classificationAskSpeaker}
@@ -225,7 +232,7 @@ ${classificationOnTopicAnswer}
 - Requires unavailable proprietary data
 
 **Output Format:**
-**Return ONLY a single string - one of:** CATCHUP, ON_TOPIC_ASK_SPEAKER, ON_TOPIC_ANSWER, OFF_TOPIC, UNANSWERABLE
+**Return ONLY a single string - one of:** LAST_MINUTE_CATCHUP, CATCHUP, ON_TOPIC_ASK_SPEAKER, ON_TOPIC_ANSWER, OFF_TOPIC, UNANSWERABLE
 Do NOT provide any explanation or additional text.
 
 **Reminder:** Always read **Recent conversation** (in the user message) together with **Event topic** and **Context** before choosing OFF_TOPIC.`,
@@ -587,6 +594,10 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
       : QuestionClassification.UNANSWERABLE
     if (rawClassification !== classification) {
       logger.warn(`Unexpected classification response: "${rawClassification}", defaulting to UNANSWERABLE`)
+    }
+    if (classification === QuestionClassification.LAST_MINUTE_CATCHUP) {
+      if (canAnswerWithCatchUpCard(this.conversation, userMessage)) return handleTypedCatchUp(this, userMessage)
+      classification = QuestionClassification.CATCHUP
     }
     if (classification === QuestionClassification.OFF_TOPIC) {
       logger.debug('Question classified as off-topic')

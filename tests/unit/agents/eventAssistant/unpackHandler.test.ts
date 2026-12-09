@@ -20,8 +20,25 @@ jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   streamAgentAndReportChunks: jest.fn()
 }))
 
+// The question path's meaning-based transcript search needs a vector store these tests don't run
+jest.unstable_mockModule('../src/agents/helpers/rag.js', () => ({
+  TRANSCRIPT_COLLECTION_PREFIX: 'event-transcript',
+  default: {
+    getContextChunksForQuestion: jest.fn(async () => ({ chunks: '' })),
+    addTextsToVectorStore: jest.fn(),
+    addPDFToVectorStore: jest.fn(),
+    removeFromVectorStore: jest.fn(),
+    createCollection: jest.fn(),
+    deleteCollection: jest.fn(),
+    deleteAllCollections: jest.fn(),
+    checkCollections: jest.fn(),
+    getCollection: jest.fn()
+  }
+}))
+
 const {
   default: handleUnpackRequest,
+  handleTypedCatchUp,
   isUnpackRequest,
   UNPACK_CATCH_UP_MAX_CHARACTERS,
   UNPACK_LAST_MINUTE_WINDOW_SECONDS,
@@ -33,6 +50,9 @@ const { default: UnpackRequest } = await import('../../../../src/models/unpackRe
 const { default: Message } = await import('../../../../src/models/message.model.js')
 const { default: config } = await import('../../../../src/config/config.js')
 const { AgentMessageActions } = await import('../../../../src/types/index.types.js')
+const { QuestionClassification, eventAssistantLLMTemplates } = await import(
+  '../../../../src/agents/eventAssistant/eventQuestionHandler.js'
+)
 const { default: PLAIN_LANGUAGE_TERM_RULES } = await import('../../../../src/agents/helpers/plainLanguageRules.js')
 
 setupIntTest()
@@ -640,6 +660,168 @@ describe('handleUnpackRequest', () => {
   })
 })
 
+function typedMessage(body: string, overrides: Record<string, unknown> = {}) {
+  const createdAt = (overrides.createdAt as Date | undefined) ?? new Date()
+  return {
+    _id: objectIdAt(createdAt),
+    owner: userId,
+    bodyType: 'text',
+    body,
+    channels: [privateChat.name],
+    createdAt,
+    ...overrides
+  }
+}
+
+describe('handleTypedCatchUp', () => {
+  it('summarizes the chunks that ended in the last minute, since a typed message names none', async () => {
+    const { agent, now, first, second } = await agentWithTalk()
+    const request = typedMessage('what did I just miss', { createdAt: new Date(now) })
+
+    const [reply] = await handleTypedCatchUp(agent, request)
+
+    expect(reply.channels).toEqual([privateChat])
+    expect(reply.message).toMatchObject({
+      type: 'catch_up_summary',
+      requestMessage: request._id.toString(),
+      chunkIds: [first._id.toString(), second._id.toString()],
+      passage: { start: first.createdAt!.toISOString(), end: second.createdAt!.toISOString() },
+      earlierSpeech: false,
+      ...summary
+    })
+  })
+
+  it('records the typed message as the request, like a button press', async () => {
+    const { agent, now, first, second } = await agentWithTalk()
+    const request = typedMessage('catch me up', { createdAt: new Date(now) })
+
+    const [reply] = await handleTypedCatchUp(agent, request)
+
+    const [row] = await UnpackRequest.find().lean()
+    expect(row).toMatchObject({
+      mode: 'lastMinute',
+      status: 'sent',
+      destinations: ['privateChat'],
+      quote: `${first.body} ${second.body}`,
+      requestMessage: request._id,
+      answerMessage: reply.messageId
+    })
+  })
+
+  it('leaves out chunks that ended after the participant asked, since the job can run late', async () => {
+    const now = Date.now()
+    const agent = buildAgent()
+    const before = await saveChunk(agent, 'Said before the question.', 20, now)
+    await saveChunk(agent, 'Said after the question.', 10, now)
+
+    const [reply] = await handleTypedCatchUp(
+      agent,
+      typedMessage('what did I just miss', { createdAt: new Date(now - 15 * SECOND) })
+    )
+
+    expect((reply.message as CatchUpSummary).chunkIds).toEqual([before._id.toString()])
+  })
+
+  it('covers the minute before a pause and marks it as earlier speech, like the button', async () => {
+    const now = Date.now()
+    const agent = buildAgent()
+    await saveChunk(agent, 'Long before the pause.', 400, now)
+    const first = await saveChunk(agent, 'Just before the pause.', 200, now)
+    const last = await saveChunk(agent, 'Then the speaker stopped.', 150, now)
+
+    const [reply] = await handleTypedCatchUp(agent, typedMessage('what did I just miss', { createdAt: new Date(now) }))
+
+    expect(reply.message).toMatchObject({
+      type: 'catch_up_summary',
+      chunkIds: [first._id.toString(), last._id.toString()],
+      earlierSpeech: true
+    })
+  })
+
+  it(`summarizes only the newest chunks that fit in ${UNPACK_CATCH_UP_MAX_CHARACTERS} characters`, async () => {
+    const now = Date.now()
+    const agent = buildAgent()
+    const half = UNPACK_CATCH_UP_MAX_CHARACTERS / 2
+    await saveChunk(agent, 'a'.repeat(half), 40, now)
+    const middle = await saveChunk(agent, 'b'.repeat(half), 30, now)
+    const newest = await saveChunk(agent, 'c'.repeat(half - 1), 20, now)
+
+    const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+
+    expect((reply.message as CatchUpSummary).chunkIds).toEqual([middle._id.toString(), newest._id.toString()])
+  })
+
+  it('says there is nothing to catch up on when the event has no transcript', async () => {
+    const request = typedMessage('catch me up')
+
+    const [reply] = await handleTypedCatchUp(buildAgent(), request)
+
+    expect(reply.message).toMatchObject({
+      type: 'catch_up_refused',
+      reason: 'noTranscript',
+      requestMessage: request._id.toString()
+    })
+    expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
+  it(`refuses when the newest chunk alone is over ${UNPACK_CATCH_UP_MAX_CHARACTERS} characters`, async () => {
+    const agent = buildAgent()
+    await saveChunk(agent, 'a'.repeat(UNPACK_CATCH_UP_MAX_CHARACTERS + 1), 20, Date.now())
+
+    const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up'))
+
+    expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'passageTooLong' })
+  })
+
+  it('stays silent when the message was not sent in a Private Chat', async () => {
+    const { agent } = await agentWithTalk()
+
+    expect(await handleTypedCatchUp(agent, typedMessage('catch me up', { channels: ['chat'] }))).toEqual([])
+    expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
+  describe('the per-minute limit, shared with the button', () => {
+    function earlierTyped(secondsBefore: number, now: number, body = 'what did I just miss') {
+      return typedMessage(body, { createdAt: new Date(now - secondsBefore * SECOND) })
+    }
+
+    it('counts earlier button presses against a typed request', async () => {
+      const now = Date.now()
+      const earlierRequests = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) => earlierRequest(5 + i, now))
+      const { agent } = await agentWithTalk({ messages: earlierRequests }, now)
+
+      const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+
+      expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'rateLimited' })
+      expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+    })
+
+    it('counts earlier typed catch-ups against a button press', async () => {
+      const now = Date.now()
+      const earlierRequests = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) => earlierTyped(5 + i, now))
+      const { agent, first } = await agentWithTalk({ messages: earlierRequests }, now)
+
+      const [reply] = await handleUnpackRequest(agent, catchUpRequest([first], { createdAt: new Date(now) }))
+
+      expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'rateLimited' })
+    })
+
+    it("doesn't count ordinary questions or typed catch-ups Berkie refused", async () => {
+      const now = Date.now()
+      const questions = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) =>
+        earlierTyped(5 + i, now, 'What is an error budget?')
+      )
+      const refusedCatchUps = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) => earlierTyped(20 + i, now))
+      const refusals = refusedCatchUps.map((earlier) => refusalOf(earlier))
+      const { agent } = await agentWithTalk({ messages: [...questions, ...refusedCatchUps, ...refusals] }, now)
+
+      const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+
+      expect((reply.message as CatchUpSummary).type).toBe('catch_up_summary')
+    })
+  })
+})
+
 describe('Event Assistant routing', () => {
   it('accepts an unpack request in evaluate() instead of handing a JSON body to the slash-command parser', async () => {
     const request = unpackMessage({ transcriptPasscode: TRANSCRIPT_PASSCODE })
@@ -713,6 +895,88 @@ describe('Event Assistant routing', () => {
     expect(await eventAssistant.respond.call(agent, { messages: [] }, catchUpRequest([first]))).toEqual([])
     expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
     expect(mockGetAgentStructuredResponse).not.toHaveBeenCalled()
+  })
+
+  describe('typed catch-ups', () => {
+    // The question path needs the event's start time and an assistant model; the card path must use neither
+    async function questionReadyAgent(options: Parameters<typeof buildAgent>[0] = {}) {
+      const { agent, now, first, second } = await agentWithTalk(options)
+      Object.assign(agent.conversation, { startTime: new Date(now - 30 * 60 * SECOND) })
+      const askedModel = jest.fn(async () => ({}))
+      Object.assign(agent, { getLLM: askedModel, llmTemplates: eventAssistantLLMTemplates })
+      return { agent, askedModel, now, first, second }
+    }
+
+    it('answers "what did I just miss" in a Private Chat with the same card as the button', async () => {
+      const { agent, askedModel, now, first, second } = await questionReadyAgent()
+      const request = typedMessage('what did I just miss?', { createdAt: new Date(now) })
+
+      const [reply] = await eventAssistant.respond.call(agent, { messages: [] }, request)
+
+      expect(reply.message).toMatchObject({
+        type: 'catch_up_summary',
+        requestMessage: request._id.toString(),
+        chunkIds: [first._id.toString(), second._id.toString()]
+      })
+      expect(askedModel).not.toHaveBeenCalled()
+    })
+
+    it('gives the same message a chat answer while the switch is off', async () => {
+      const { agent } = await questionReadyAgent({ features: [] })
+      mockGetChatPromptResponse.mockResolvedValue('They said every service has a reliability target.')
+
+      const [reply] = await eventAssistant.respond.call(agent, { messages: [] }, typedMessage('what did I just miss?'))
+
+      expect(reply.message).toMatchObject({ type: 'catchup', text: 'They said every service has a reliability target.' })
+    })
+
+    it('keeps the chat answer for a whole-event recap like "what\'s happened so far"', async () => {
+      const { agent } = await questionReadyAgent()
+      mockGetChatPromptResponse
+        .mockResolvedValueOnce(QuestionClassification.CATCHUP)
+        .mockResolvedValueOnce('So far they have covered reliability targets.')
+
+      const [reply] = await eventAssistant.respond.call(agent, { messages: [] }, typedMessage("What's happened so far?"))
+
+      expect(reply.message).toMatchObject({ type: 'catchup', text: 'So far they have covered reliability targets.' })
+    })
+
+    it('gives the card when the AI classifier reads other wording as about the last minute', async () => {
+      const { agent, now } = await questionReadyAgent()
+      mockGetChatPromptResponse.mockResolvedValueOnce(QuestionClassification.LAST_MINUTE_CATCHUP)
+      const request = typedMessage('ugh, my wifi dropped, recap the last bit?', { createdAt: new Date(now) })
+
+      const [reply] = await eventAssistant.respond.call(agent, { messages: [] }, request)
+
+      expect(reply.message).toMatchObject({ type: 'catch_up_summary', requestMessage: request._id.toString() })
+      expect(mockGetChatPromptResponse.mock.calls[1][1]).toContain('You catch up a participant')
+    })
+
+    it('answers like any other catch-up when the classifier says last minute but the switch is off', async () => {
+      const { agent } = await questionReadyAgent({ features: [] })
+      mockGetChatPromptResponse
+        .mockResolvedValueOnce(QuestionClassification.LAST_MINUTE_CATCHUP)
+        .mockResolvedValueOnce('They said every service has a reliability target.')
+
+      const [reply] = await eventAssistant.respond.call(
+        agent,
+        { messages: [] },
+        typedMessage('ugh, my wifi dropped, recap the last bit?')
+      )
+
+      expect(reply).toMatchObject({
+        classification: QuestionClassification.CATCHUP,
+        message: { type: 'catchup', text: 'They said every service has a reliability target.' }
+      })
+    })
+  })
+
+  it('labels the trace of a typed catch-up card with the Unpacker model too', () => {
+    const metadata = eventAssistant.getTraceMetadata.call(buildAgent(), { messages: [] }, typedMessage('catch me up'), [
+      { message: { type: 'catch_up_summary' } }
+    ])
+
+    expect(metadata).toMatchObject({ llmPlatform: 'bedrock' })
   })
 
   it('labels the trace of a catch-up with the full ID of the Unpacker model it actually runs on', () => {
