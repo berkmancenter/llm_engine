@@ -39,6 +39,7 @@ import {
   UnpackEvent,
   UnpackExplanation,
   UnpackPassage,
+  UnpackPreviewExplanation,
   UnpackRange,
   UnpackTranscriptChunk,
   TRANSCRIPT_CHANNEL
@@ -240,6 +241,12 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
   return (await findMessages(conversationId, 'admin', { _id: messageId }, { select: '_id', lean: true })).length > 0
 }
 
+// A card never holds the visual
+function cardToPreview(card: UnpackExplanation & { headline: string; range: UnpackRange }): UnpackPreviewExplanation {
+  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
+  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
+}
+
 /**
  * This participant's saved Private Chat card for the passage. Null when they haven't sent it, it was deleted, or it
  * lacks a field the preview requires, so the preview is written as usual instead.
@@ -260,8 +267,10 @@ async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passa
     { select: 'body createdAt', lean: true }
   )
   const body: UnpackExplanation | undefined = card?.body
-  if (!body?.headline || !body.range) return null
-  return { ask, card }
+  if (!body) return null
+  const { headline, range } = body
+  if (!headline || !range) return null
+  return { ask, card, explanation: cardToPreview({ ...body, headline, range }) }
 }
 
 const isDuplicateKey = (error) => error?.code === 11000
@@ -387,14 +396,8 @@ function toCard(explanation: ReadyUnpackPassageExplanation, destination: UnpackD
   return { type: 'unpack_explanation', mode: 'passage', destination, ...fields, text: toPlainText(fields) }
 }
 
-function toPreview(explanation: ReadyUnpackPassageExplanation) {
+function toPreview(explanation: ReadyUnpackPassageExplanation): UnpackPreviewExplanation {
   return { ...sharedFields(explanation), visual: explanation.visual ?? null }
-}
-
-// A card never holds the visual
-function cardToPreview(card: UnpackExplanation) {
-  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
-  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
 }
 
 async function postToPrivateChat(event: UnpackEvent, userId: mongoose.Types.ObjectId, response) {
@@ -609,7 +612,7 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
     )
     return {
       askId: sent.ask._id.toString(),
-      explanation: cardToPreview(sent.card.body as UnpackExplanation),
+      explanation: sent.explanation,
       sentToPrivateChat: { messageId: sent.card._id.toString(), sentAt: sent.card.createdAt.toISOString() }
     }
   }
