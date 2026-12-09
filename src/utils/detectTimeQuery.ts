@@ -569,3 +569,28 @@ export default function detectTimeQuery(text: string, eventStartTime: Date, curr
 
   return null
 }
+
+const LEADING_GREETING = /^(?:hey|hi|hello|ok|okay|so)\b[,!.]?\s*/i
+const TRAILING_FILLER = /(?:[\s,]+(?:there|again|please|now))+$/i
+const BARE_CATCH_UP =
+  /^((can|could|would)\s+you\s+)?(please\s+)?(catch\s+me\s+up|fill\s+me\s+in|(bring|get)\s+me\s+up\s+to\s+speed)$/i
+
+function withoutBotName(text: string, botName?: string): string {
+  const [first, ...rest] = text.split(' ')
+  const name = first.replace(/[,:!.]+$/, '')
+  const addressesBot = name.startsWith('@') || (!!botName && name.toLowerCase() === botName.toLowerCase())
+  return addressesBot && rest.length > 0 ? rest.join(' ') : text
+}
+
+/**
+ * True when the whole message only asks what was said in the last minute or so, such as "what did I just
+ * miss" or a bare "catch me up". Longer requests ("catch me up on the budget part") don't count.
+ */
+export function isLastMinuteCatchUpRequest(text: string, botName?: string): boolean {
+  const spaced = text.trim().replace(/[‘’]/g, "'").replace(/\s+/g, ' ')
+  const request = withoutBotName(spaced.replace(LEADING_GREETING, ''), botName)
+    .replace(/[?.!\s]+$/, '')
+    .replace(TRAILING_FILLER, '')
+    .replace(/\bwhat'd\b/i, 'what did')
+  return checkRecentContentRequest(request) !== null || BARE_CATCH_UP.test(request)
+}

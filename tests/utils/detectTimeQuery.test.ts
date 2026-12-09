@@ -1,4 +1,4 @@
-import detectTimeQuery from '../../src/utils/detectTimeQuery'
+import detectTimeQuery, { isLastMinuteCatchUpRequest } from '../../src/utils/detectTimeQuery'
 
 // These tests are segmented so each group aligns with a specific helper/branch
 // inside src/utils/detectTimeQuery.ts. Each test case is annotated with which
@@ -729,5 +729,53 @@ describe('Detect Time Query Tests', () => {
         expect(timeRef!.direction).toEqual('first')
       }
     })
+  })
+})
+
+describe('isLastMinuteCatchUpRequest', () => {
+  it.each([
+    'What did I just miss?',
+    'what did they just say',
+    'What did the speaker just say?',
+    'What was that?',
+    'Huh?',
+    'Could you repeat that?',
+    "Sorry, didn't catch that",
+    'Catch me up',
+    'Can you catch me up?',
+    'Catch me up please',
+    'Fill me in',
+    'Bring me up to speed'
+  ])('is true for a request about the last minute: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text)).toBe(true)
+  })
+
+  it.each([
+    'Berkie, what did I just miss?',
+    '@Berkie catch me up',
+    'hey Berkie, catch me up',
+    "what'd I just miss",
+    'what did they just say there',
+    'What did I just miss??',
+    'What did she say again?',
+    'didn’t catch that'
+  ])('allows a greeting, the bot name, filler words and phone punctuation: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(true)
+  })
+
+  it.each([
+    'What did I miss?',
+    'Catch me up on everything so far',
+    'Catch me up on the budget part',
+    "What's happened so far?",
+    'Summarize the talk',
+    "What's going on?",
+    'Quick recap?',
+    'What happened at 2:15pm?',
+    'How many alien sightings are reported per year?',
+    'How many words per minute does the speaker say?',
+    'What did the speaker say about error budgets?'
+  ])('is false for anything wider or more specific than the last minute: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(false)
   })
 })
