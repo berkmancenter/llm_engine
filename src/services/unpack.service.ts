@@ -18,13 +18,13 @@ import {
   explainPassage,
   getPassageContext,
   isUnpackerEnabled,
-  selectionTooLong,
+  tooManyPassages,
   toPlainText,
   toSharedChatText,
   TRANSCRIPT_TEXT_CHUNKS,
   unpackError,
   UNPACK_CONTEXT_AFTER_SECONDS,
-  UNPACK_PASSAGE_MAX_CHARACTERS
+  UNPACK_MAX_PASSAGES
 } from '../agents/helpers/unpackPassage.js'
 import { getConversationType } from '../conversations/index.js'
 import isPreEventWindowOpen from './conversation.service/preEventWindow.js'
@@ -194,13 +194,14 @@ async function loadEventForPosting(conversationId: mongoose.Types.ObjectId): Pro
 
 /**
  * Loads the transcript from one end of a selection to the other, in batches. It stops as soon as the chunks
- * between the ends hold more text than a passage can, so a huge selection is refused without loading all of it.
+ * between the ends hold more passages than a selection can, so a huge selection is refused without loading all of it.
+ * The text length is left to buildPassage, which reports the passage limit first.
  */
 async function loadSelectedChunks(conversationId: mongoose.Types.ObjectId, ends): Promise<UnpackTranscriptChunk[]> {
   const times = ends.map(({ createdAt }) => createdAt.getTime())
   const endIds = new Set(ends.map(({ _id }) => _id.toString()))
   const chunks: UnpackTranscriptChunk[] = []
-  let charactersBetween = 0
+  let chunksWithWordsBetween = 0
   for (;;) {
     const previous = chunks[chunks.length - 1]
     const batch = await findMessages(
@@ -217,9 +218,9 @@ async function loadSelectedChunks(conversationId: mongoose.Types.ObjectId, ends)
     )
     chunks.push(...batch)
     for (const chunk of batch) {
-      if (!endIds.has(chunk._id.toString())) charactersBetween += chunk.body.trim().length
+      if (!endIds.has(chunk._id.toString()) && chunk.body.trim()) chunksWithWordsBetween += 1
     }
-    if (charactersBetween > UNPACK_PASSAGE_MAX_CHARACTERS) throw selectionTooLong()
+    if (chunksWithWordsBetween > UNPACK_MAX_PASSAGES) throw tooManyPassages()
     if (batch.length < UNPACK_CHUNK_BATCH) return chunks
   }
 }
