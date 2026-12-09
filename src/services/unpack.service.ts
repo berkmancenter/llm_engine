@@ -240,6 +240,25 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
   return (await findMessages(conversationId, 'admin', { _id: messageId }, { select: '_id', lean: true })).length > 0
 }
 
+/** This participant's saved Private Chat card for the passage, or null when they haven't sent it or it was deleted. */
+async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passage: UnpackPassage) {
+  const ask = await UnpackRequest.findOne({
+    user: user._id,
+    passageKey: passage.key,
+    status: 'sent',
+    destinations: 'privateChat',
+    answerMessage: { $exists: true }
+  })
+  if (!ask?.answerMessage) return null
+  const [card] = await findMessages(
+    conversationId,
+    'admin',
+    { _id: ask.answerMessage },
+    { select: 'body createdAt', lean: true }
+  )
+  return card ? { ask, card } : null
+}
+
 const isDuplicateKey = (error) => error?.code === 11000
 
 /** The same parts always give the same ID, so a second request saving the same message fails on the unique `_id`. */
@@ -365,6 +384,12 @@ function toCard(explanation: ReadyUnpackPassageExplanation, destination: UnpackD
 
 function toPreview(explanation: ReadyUnpackPassageExplanation) {
   return { ...sharedFields(explanation), visual: explanation.visual ?? null }
+}
+
+// A card never holds the visual
+function cardToPreview(card: UnpackExplanation) {
+  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
+  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
 }
 
 async function postToPrivateChat(event: UnpackEvent, userId: mongoose.Types.ObjectId, response) {
@@ -572,6 +597,17 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
   const deadline = startedAt + UNPACK_TIMING.previewBudgetMs
   const { conversation } = await loadEvent(conversationId, user, transcriptPasscode)
   const passage = await resolvePassage(conversation._id, selection)
+  const sent = await findSentCard(conversation._id, user, passage)
+  if (sent) {
+    logger.info(
+      `unpack: preview ${conversation._id} cache=sent model=${UNPACK_MODEL} totalMs=${Date.now() - startedAt} modelMs=0`
+    )
+    return {
+      askId: sent.ask._id.toString(),
+      explanation: cardToPreview(sent.card.body as UnpackExplanation),
+      sentToPrivateChat: { messageId: sent.card._id.toString(), sentAt: sent.card.createdAt.toISOString() }
+    }
+  }
   const ask = await findOrCreateAsk(conversation._id, user, passage)
   if (await needsModelCall(passage.key)) await enforceModelCallLimit(ask)
   const claim = await claimExplanation(conversation._id, passage)

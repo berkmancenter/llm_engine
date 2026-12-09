@@ -25,7 +25,8 @@ const router = express.Router()
  *       for a passage waits for the AI model, up to about 25 seconds before answering unpackFailed; the
  *       explanation is still saved for a retry. Later requests are answered from the saved copy. Each
  *       participant can start a limited number of new explanations per minute; answers from the saved copy
- *       don't count.
+ *       don't count. When the participant already sent this passage to their Private Chat, the answer comes
+ *       from that card and says so in sentToPrivateChat.
  *     tags: [Unpack]
  *     security:
  *       - bearerAuth: []
