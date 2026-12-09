@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+import mongoose from 'mongoose'
 import setupAgentTest from '../../utils/setupAgentTest.js'
 import defaultAgentTypes from '../../../src/agents/index.js'
 import {
@@ -505,6 +506,89 @@ describe('moderator agent tests', () => {
 
         const responses = await defaultAgentTypes.moderatorNotifier.respond.call(agent, conversationHistory)
         assertEscalated(responses)
+      },
+      testTimeout
+    )
+  })
+
+  describe('shared explanations', () => {
+    function explanationCard(destination: 'privateChat' | 'groupChat', quote: string, headline: string) {
+      return {
+        type: 'unpack_explanation',
+        mode: 'passage',
+        destination,
+        chunkIds: [],
+        passage: { start: getMessageTime(0).toISOString(), end: getMessageTime(60).toISOString() },
+        quote,
+        headline,
+        whatTheyreSaying: 'The speaker says employers, not workers, need to change how jobs are set up.',
+        whyItMatters: 'It sets up her argument for part-time roles.',
+        terms: [],
+        text: "What they're saying: The speaker says employers, not workers, need to change how jobs are set up.\n\nWhy it matters here: It sets up her argument for part-time roles."
+      }
+    }
+
+    async function askAndShare(user, quote: string, headline: string, askedAt: number) {
+      const shareId = new mongoose.Types.ObjectId()
+      const privateCard = {
+        ...(await createMessage(
+          {
+            ...explanationCard('privateChat', quote, headline),
+            groupChatShare: { status: 'sent', messageId: shareId.toString() }
+          },
+          user,
+          conversation,
+          [`direct-agents-${user._id}`],
+          getMessageTime(askedAt)
+        )),
+        fromAgent: true,
+        pseudonym: 'Berkie'
+      }
+      const share = {
+        ...(await createMessage(
+          {
+            ...explanationCard('groupChat', quote, headline),
+            footer: `${user.pseudonyms[0].pseudonym} shared this explanation from Berkie.`
+          },
+          user,
+          conversation,
+          ['chat'],
+          getMessageTime(askedAt + 30)
+        )),
+        _id: shareId
+      }
+      return [privateCard, share]
+    }
+
+    it(
+      'does not report participants sharing explanations to the shared chat as accidental or flooding',
+      async () => {
+        const messages = [
+          await createMessage('Great start to the talk', user3, conversation, ['chat'], getMessageTime(60)),
+          ...(await askAndShare(user1, 'no one wants to work anymore', 'Why "no one wants to work" is a myth', 100)),
+          ...(await askAndShare(
+            user2,
+            'our traditional work structures are contributing to that',
+            'How job structures affect health',
+            250
+          )),
+          await createMessage('Interesting point about health', user3, conversation, ['chat'], getMessageTime(320))
+        ]
+        await prepareMessagesForAgent(messages, conversation, agent)
+
+        const conversationHistory = getConversationHistory(conversation.messages, {
+          count: 100,
+          channels: ['transcript'],
+          endTime: new Date(startTime.getTime() + 400 * 1000)
+        })
+
+        const responses = await defaultAgentTypes.moderatorNotifier.respond.call(agent, conversationHistory)
+        const insights = responses.flatMap((r) => r.message?.insights ?? [])
+        const reported = insights.map((i) => [i.value, ...(i.recommendations ?? [])].join(' ')).join(' ')
+        console.log(`Reported: ${reported || '(nothing)'}`)
+        expect(reported).not.toMatch(
+          /accident|mistake|duplicat|identical|copy|paste|flood|spam|clutter|repost|sharing|share button|share feature|AI-generated|AI assistance|stay private/i
+        )
       },
       testTimeout
     )
