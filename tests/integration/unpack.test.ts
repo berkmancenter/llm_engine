@@ -37,6 +37,7 @@ const { default: JobHandlers } = await import('../../src/jobs/handlers/index.js'
 const { UNPACK_GROUP_CHAT_POST_WINDOW_MS, UNPACK_MODEL_CALLS_PER_MINUTE, UNPACK_TIMING, settleBackgroundUnpacks } =
   await import('../../src/services/unpack.service.js')
 const { default: transcript } = await import('../../src/agents/helpers/transcript.js')
+const { default: pick } = await import('../../src/utils/pick.js')
 const { UNPACK_MAX_PASSAGES, UNPACK_PASSAGE_MAX_CHARACTERS } = await import('../../src/agents/helpers/unpackPassage.js')
 const { default: Adapter, setAdapterTypes } = await import('../../src/models/adapter.model.js')
 const { default: defaultAdapterTypes } = await import('../../src/adapters/index.js')
@@ -934,6 +935,82 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       const { quoted } = await seedTranscript(conversation)
 
       await preview(conversation, { ...selectionIn(quoted), ...change }).expect(httpStatus.BAD_REQUEST)
+    })
+  })
+
+  describe('a passage this participant already sent to Private Chat', () => {
+    it('points to the card instead of explaining it again', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      mockGetChatPromptResponse.mockClear()
+
+      const res = await preview(conversation, selectionIn(quoted, 'Missing it')).expect(httpStatus.OK)
+      await settleBackgroundUnpacks()
+
+      const card = await Message.findById(cardId)
+      expect(res.body.sentToPrivateChat).toEqual({ messageId: cardId, sentAt: card!.createdAt!.toISOString() })
+      expect(res.body.explanation).toEqual({
+        ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters', 'terms']),
+        headline: sections.headline,
+        visual: null
+      })
+      expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+    })
+
+    it('logs the preview as answered from the sent card', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      await cardFor(conversation, selectionIn(quoted))
+      const info = jest.spyOn(logger, 'info')
+
+      await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      expect(info).toHaveBeenCalledWith(expect.stringMatching(/^unpack: preview \w+ cache=sent /))
+    })
+
+    it('says nothing about Private Chat for a passage only previewed', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      const again = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      expect(again.body).not.toHaveProperty('sentToPrivateChat')
+    })
+
+    it('says nothing to another participant who never sent it', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      await cardFor(conversation, selectionIn(quoted))
+
+      const res = await preview(conversation, selectionIn(quoted), userOneAccessToken).expect(httpStatus.OK)
+
+      expect(res.body).not.toHaveProperty('sentToPrivateChat')
+    })
+
+    it('previews it as usual when the card lacks a field the preview needs', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      await Message.updateOne({ _id: cardId }, { $unset: { 'body.headline': 1 } })
+
+      const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      expect(res.body).not.toHaveProperty('sentToPrivateChat')
+      expect(res.body.explanation.headline).toBe(sections.headline)
+    })
+
+    it('previews it as usual once the card is gone', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      await Message.deleteOne({ _id: cardId })
+
+      const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      expect(res.body).not.toHaveProperty('sentToPrivateChat')
+      expect(res.body.explanation.whatTheyreSaying).toBe(sections.whatTheyreSaying)
     })
   })
 })

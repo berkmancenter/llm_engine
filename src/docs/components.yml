@@ -600,6 +600,22 @@ components:
               nullable: true
               allOf:
                 - $ref: '#/components/schemas/UnpackVisual'
+        sentToPrivateChat:
+          type: object
+          description: >-
+            Only present when this participant already sent this passage to their Private Chat and the card is
+            still there. The explanation then comes from that card, with no visual, and no new explanation is written.
+          required:
+            - messageId
+            - sentAt
+          properties:
+            messageId:
+              type: string
+              description: ID of the Private Chat card.
+            sentAt:
+              type: string
+              format: date-time
+              description: When the card was posted.
 
     UnpackSendResult:
       type: object

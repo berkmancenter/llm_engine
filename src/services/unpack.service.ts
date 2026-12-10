@@ -39,6 +39,7 @@ import {
   UnpackEvent,
   UnpackExplanation,
   UnpackPassage,
+  UnpackPreviewExplanation,
   UnpackRange,
   UnpackTranscriptChunk,
   TRANSCRIPT_CHANNEL
@@ -240,6 +241,38 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
   return (await findMessages(conversationId, 'admin', { _id: messageId }, { select: '_id', lean: true })).length > 0
 }
 
+// A card never holds the visual
+function cardToPreview(card: UnpackExplanation & { headline: string; range: UnpackRange }): UnpackPreviewExplanation {
+  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
+  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
+}
+
+/**
+ * This participant's saved Private Chat card for the passage. Null when they haven't sent it, it was deleted, or it
+ * lacks a field the preview requires, so the preview is written as usual instead.
+ */
+async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passage: UnpackPassage) {
+  const ask = await UnpackRequest.findOne({
+    user: user._id,
+    passageKey: passage.key,
+    status: 'sent',
+    destinations: 'privateChat',
+    answerMessage: { $exists: true }
+  })
+  if (!ask?.answerMessage) return null
+  const [card] = await findMessages(
+    conversationId,
+    'admin',
+    { _id: ask.answerMessage },
+    { select: 'body createdAt', lean: true }
+  )
+  const body: UnpackExplanation | undefined = card?.body
+  if (!body) return null
+  const { headline, range } = body
+  if (!headline || !range) return null
+  return { ask, card, explanation: cardToPreview({ ...body, headline, range }) }
+}
+
 const isDuplicateKey = (error) => error?.code === 11000
 
 /** The same parts always give the same ID, so a second request saving the same message fails on the unique `_id`. */
@@ -363,7 +396,7 @@ function toCard(explanation: ReadyUnpackPassageExplanation, destination: UnpackD
   return { type: 'unpack_explanation', mode: 'passage', destination, ...fields, text: toPlainText(fields) }
 }
 
-function toPreview(explanation: ReadyUnpackPassageExplanation) {
+function toPreview(explanation: ReadyUnpackPassageExplanation): UnpackPreviewExplanation {
   return { ...sharedFields(explanation), visual: explanation.visual ?? null }
 }
 
@@ -572,6 +605,17 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
   const deadline = startedAt + UNPACK_TIMING.previewBudgetMs
   const { conversation } = await loadEvent(conversationId, user, transcriptPasscode)
   const passage = await resolvePassage(conversation._id, selection)
+  const sent = await findSentCard(conversation._id, user, passage)
+  if (sent) {
+    logger.info(
+      `unpack: preview ${conversation._id} cache=sent model=${UNPACK_MODEL} totalMs=${Date.now() - startedAt} modelMs=0`
+    )
+    return {
+      askId: sent.ask._id.toString(),
+      explanation: sent.explanation,
+      sentToPrivateChat: { messageId: sent.card._id.toString(), sentAt: sent.card.createdAt.toISOString() }
+    }
+  }
   const ask = await findOrCreateAsk(conversation._id, user, passage)
   if (await needsModelCall(passage.key)) await enforceModelCallLimit(ask)
   const claim = await claimExplanation(conversation._id, passage)

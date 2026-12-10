@@ -403,6 +403,19 @@ export interface IUnpackGroupPost {
 export type ReadyUnpackPassageExplanation = IUnpackPassageExplanation &
   UnpackPassageSections & { status: 'ready'; range: IUnpackStoredRange; passage: { start: Date; end: Date } }
 
+// A preview's explanation, as the UnpackPreview schema requires it, whether built from a saved row or a sent card
+export interface UnpackPreviewExplanation {
+  range: UnpackRange
+  chunkIds: string[]
+  passage: { start: string; end: string }
+  quote: string
+  whatTheyreSaying: string
+  whyItMatters: string
+  terms: UnpackTerm[]
+  headline: string
+  visual: UnpackVisual | null
+}
+
 // What posting an Unpacker card needs: the event, its assistant, and the sender's Private Chat when already found
 export interface UnpackEvent {
   conversation
