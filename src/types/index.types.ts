@@ -466,6 +466,14 @@ export interface CatchUpRefused {
   text: string
 }
 
+export interface CatchUpCardOptions {
+  candidates: UnpackTranscriptChunk[]
+  latestEnd: Date | null
+  askedAt: Date
+  channels: IChannel[]
+  request: { mode: 'lastMinute'; destination: 'privateChat' }
+}
+
 // One row per minted invite link (see invite.service.ts). Only hashes of the token and
 // nonce are stored; the raw values exist nowhere but the email and the recipient's browser.
 export interface IMemberInvite {

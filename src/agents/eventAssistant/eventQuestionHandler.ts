@@ -596,7 +596,10 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
       logger.warn(`Unexpected classification response: "${rawClassification}", defaulting to UNANSWERABLE`)
     }
     if (classification === QuestionClassification.LAST_MINUTE_CATCHUP) {
-      if (canAnswerWithCatchUpCard(this.conversation, userMessage)) return handleTypedCatchUp(this, userMessage)
+      // A card has no room for the picture /visual asks for, so /visual gets the chat answer
+      if (!forceVisual && canAnswerWithCatchUpCard(this.conversation, userMessage)) {
+        return handleTypedCatchUp(this, userMessage)
+      }
       classification = QuestionClassification.CATCHUP
     }
     if (classification === QuestionClassification.OFF_TOPIC) {

@@ -3,6 +3,8 @@ import verify from '../helpers/verify.js'
 import {
   AgentMessageActions,
   AgentResponse,
+  CatchUpRefused,
+  CatchUpSummary,
   ConversationEvent,
   ConversationHistory,
   IChannel,
@@ -37,6 +39,7 @@ import { checkBotIntent, matchBotMention, normalizeBotMention } from '../helpers
 import { loadGoal } from '../../goals/loader.js'
 import { GROUP_CHAT_CHANNELS, isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
 import { findMessages } from '../../utils/messageVisibility.js'
+import { isLastMinuteCatchUpRequest } from '../../utils/detectTimeQuery.js'
 import findWarmUpAnswers from '../helpers/warmUpAnswers.js'
 import getConversationHistory from '../helpers/getConversationHistory.js'
 import { formatMultiUserConversationHistory } from '../helpers/llmInputFormatters.js'
@@ -978,10 +981,13 @@ export default verify({
       promptType: responses[0]?.promptType,
       topic: responses[0]?.topic
     }
-    // Catch-ups skip the assistant's own model, so the trace would otherwise name the wrong one
-    const replyType = (responses[0]?.message as { type?: string } | undefined)?.type
+    // Catch-ups skip the assistant's own model, except when its AI classifier is what picked the card
+    const replyType = (responses[0]?.message as CatchUpSummary | CatchUpRefused | undefined)?.type
     const catchUpCard = replyType === 'catch_up_summary' || replyType === 'catch_up_refused'
-    if (isUnpackRequest(userMessage) || catchUpCard) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
+    const skippedClassifier =
+      isUnpackRequest(userMessage) ||
+      (catchUpCard && isLastMinuteCatchUpRequest(extractMessageText(userMessage), this.agentConfig?.botName))
+    if (skippedClassifier) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
     return metadata
   }
 })

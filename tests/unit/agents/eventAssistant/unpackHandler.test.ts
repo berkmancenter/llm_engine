@@ -146,6 +146,16 @@ function refusalOf(request, reason: CatchUpRefused['reason'] = 'unpackFailed') {
   }
 }
 
+function cardFor(request) {
+  return {
+    _id: new mongoose.Types.ObjectId(),
+    bodyType: 'json',
+    body: { type: 'catch_up_summary', requestMessage: request._id.toString(), ...summary },
+    channels: [privateChat.name],
+    createdAt: new Date()
+  }
+}
+
 async function talk(agent, now: number) {
   const older = await saveChunk(agent, 'Before we start, lunch is at noon.', 5 * 60, now)
   const first = await saveChunk(agent, 'We track every service against an SLO.', 50, now)
@@ -693,7 +703,7 @@ describe('handleTypedCatchUp', () => {
 
   it('records the typed message as the request, like a button press', async () => {
     const { agent, now, first, second } = await agentWithTalk()
-    const request = typedMessage('catch me up', { createdAt: new Date(now) })
+    const request = typedMessage('what did I just miss', { createdAt: new Date(now) })
 
     const [reply] = await handleTypedCatchUp(agent, request)
 
@@ -746,13 +756,13 @@ describe('handleTypedCatchUp', () => {
     const middle = await saveChunk(agent, 'b'.repeat(half), 30, now)
     const newest = await saveChunk(agent, 'c'.repeat(half - 1), 20, now)
 
-    const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+    const [reply] = await handleTypedCatchUp(agent, typedMessage('what did I just miss', { createdAt: new Date(now) }))
 
     expect((reply.message as CatchUpSummary).chunkIds).toEqual([middle._id.toString(), newest._id.toString()])
   })
 
   it('says there is nothing to catch up on when the event has no transcript', async () => {
-    const request = typedMessage('catch me up')
+    const request = typedMessage('what did I just miss')
 
     const [reply] = await handleTypedCatchUp(buildAgent(), request)
 
@@ -768,7 +778,7 @@ describe('handleTypedCatchUp', () => {
     const agent = buildAgent()
     await saveChunk(agent, 'a'.repeat(UNPACK_CATCH_UP_MAX_CHARACTERS + 1), 20, Date.now())
 
-    const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up'))
+    const [reply] = await handleTypedCatchUp(agent, typedMessage('what did I just miss'))
 
     expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'passageTooLong' })
   })
@@ -776,8 +786,35 @@ describe('handleTypedCatchUp', () => {
   it('stays silent when the message was not sent in a Private Chat', async () => {
     const { agent } = await agentWithTalk()
 
-    expect(await handleTypedCatchUp(agent, typedMessage('catch me up', { channels: ['chat'] }))).toEqual([])
+    const replies = await handleTypedCatchUp(agent, typedMessage('what did I just miss', { channels: ['chat'] }))
+
+    expect(replies).toEqual([])
     expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+  })
+
+  it('answers inside the thread the participant asked in', async () => {
+    const { agent, now } = await agentWithTalk()
+    const threadParent = new mongoose.Types.ObjectId()
+
+    const [reply] = await handleTypedCatchUp(
+      agent,
+      typedMessage('what did I just miss', { createdAt: new Date(now), parentMessage: threadParent })
+    )
+
+    expect(reply.message).toMatchObject({ type: 'catch_up_summary' })
+    expect(reply.parent).toEqual(threadParent)
+  })
+
+  it('refuses inside the thread the participant asked in', async () => {
+    const threadParent = new mongoose.Types.ObjectId()
+
+    const [reply] = await handleTypedCatchUp(
+      buildAgent(),
+      typedMessage('what did I just miss', { parentMessage: threadParent })
+    )
+
+    expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'noTranscript' })
+    expect(reply.parent).toEqual(threadParent)
   })
 
   describe('the per-minute limit, shared with the button', () => {
@@ -790,7 +827,7 @@ describe('handleTypedCatchUp', () => {
       const earlierRequests = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) => earlierRequest(5 + i, now))
       const { agent } = await agentWithTalk({ messages: earlierRequests }, now)
 
-      const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+      const [reply] = await handleTypedCatchUp(agent, typedMessage('what did I just miss', { createdAt: new Date(now) }))
 
       expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'rateLimited' })
       expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
@@ -806,6 +843,23 @@ describe('handleTypedCatchUp', () => {
       expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'rateLimited' })
     })
 
+    it('counts earlier typed catch-ups the AI classifier answered with a card', async () => {
+      const now = Date.now()
+      const paraphrases = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) =>
+        earlierTyped(5 + i, now, 'ugh, my wifi dropped, recap the last bit?')
+      )
+      const cards = paraphrases.map((earlier) => cardFor(earlier))
+      const { agent } = await agentWithTalk({ messages: [...paraphrases, ...cards] }, now)
+
+      const [reply] = await handleTypedCatchUp(
+        agent,
+        typedMessage('ugh, my wifi dropped, recap the last bit?', { createdAt: new Date(now) })
+      )
+
+      expect(reply.message).toMatchObject({ type: 'catch_up_refused', reason: 'rateLimited' })
+      expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
+    })
+
     it("doesn't count ordinary questions or typed catch-ups Berkie refused", async () => {
       const now = Date.now()
       const questions = Array.from({ length: UNPACK_REQUESTS_PER_MINUTE }, (_, i) =>
@@ -815,7 +869,7 @@ describe('handleTypedCatchUp', () => {
       const refusals = refusedCatchUps.map((earlier) => refusalOf(earlier))
       const { agent } = await agentWithTalk({ messages: [...questions, ...refusedCatchUps, ...refusals] }, now)
 
-      const [reply] = await handleTypedCatchUp(agent, typedMessage('catch me up', { createdAt: new Date(now) }))
+      const [reply] = await handleTypedCatchUp(agent, typedMessage('what did I just miss', { createdAt: new Date(now) }))
 
       expect((reply.message as CatchUpSummary).type).toBe('catch_up_summary')
     })
@@ -969,14 +1023,44 @@ describe('Event Assistant routing', () => {
         message: { type: 'catchup', text: 'They said every service has a reliability target.' }
       })
     })
+
+    it('gives /visual a chat answer, not a card, when the classifier says last minute', async () => {
+      const { agent, now } = await questionReadyAgent()
+      mockGetChatPromptResponse
+        .mockResolvedValueOnce(QuestionClassification.LAST_MINUTE_CATCHUP)
+        .mockResolvedValueOnce('They said every service has a reliability target.')
+      const text = 'ugh, my wifi dropped, recap the last bit?'
+      const request = typedMessage(text, { bodyType: 'json', body: { command: 'visual', text }, createdAt: new Date(now) })
+
+      const [reply] = await eventAssistant.respond.call(agent, { messages: [] }, request)
+
+      expect(reply).toMatchObject({
+        classification: QuestionClassification.CATCHUP,
+        message: { type: 'catchup', text: expect.stringContaining('They said every service has a reliability target.') }
+      })
+    })
   })
 
   it('labels the trace of a typed catch-up card with the Unpacker model too', () => {
-    const metadata = eventAssistant.getTraceMetadata.call(buildAgent(), { messages: [] }, typedMessage('catch me up'), [
-      { message: { type: 'catch_up_summary' } }
-    ])
+    const metadata = eventAssistant.getTraceMetadata.call(
+      buildAgent(),
+      { messages: [] },
+      typedMessage('what did I just miss'),
+      [{ message: { type: 'catch_up_summary' } }]
+    )
 
     expect(metadata).toMatchObject({ llmPlatform: 'bedrock' })
+  })
+
+  it("keeps the assistant's model on the trace when the AI classifier picked the card", () => {
+    const metadata = eventAssistant.getTraceMetadata.call(
+      buildAgent(),
+      { messages: [] },
+      typedMessage('ugh, my wifi dropped, recap the last bit?'),
+      [{ message: { type: 'catch_up_summary' } }]
+    )
+
+    expect(metadata).not.toHaveProperty('llmPlatform')
   })
 
   it('labels the trace of a catch-up with the full ID of the Unpacker model it actually runs on', () => {
