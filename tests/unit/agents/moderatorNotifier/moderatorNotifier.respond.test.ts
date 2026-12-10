@@ -130,9 +130,9 @@ describe('moderatorNotifier respond: Unpacker cards in the prompt', () => {
 
     const { sharedChatHistory, privateMessages } = await promptInputFor([privateCard, share])
 
-    expect(sharedChatHistory).toContain(`${pseudonym}: shared the assistant's explanation of "${headline}"`)
+    expect(sharedChatHistory).toContain(`${pseudonym}: shared the assistant's explanation of a passage (title: ${headline}`)
     expect(privateMessages).toContain(
-      `Assistant (to ${pseudonym}): "explained, because the participant asked, "${headline}" (quote: "${quote}") (they shared it to the shared chat)"`
+      `Assistant (to ${pseudonym}): "explained, because the participant asked, a passage (title: ${headline}; quote: ${quote}), and the participant shared it to the shared chat"`
     )
     expect(sharedChatHistory).not.toContain('Missing the reliability target')
     expect(privateMessages).not.toContain('Missing the reliability target')
@@ -156,8 +156,21 @@ describe('moderatorNotifier respond: Unpacker cards in the prompt', () => {
     const { sharedChatHistory, privateMessages } = await promptInputFor([privateCard, share])
 
     expect(sharedChatHistory).not.toContain(headline)
-    expect(privateMessages).toContain(`explained, because the participant asked, "${headline}"`)
+    expect(privateMessages).toContain(`explained, because the participant asked, a passage (title: ${headline}`)
     expect(privateMessages).not.toContain('shared')
+  })
+
+  it('still notes a visible share after more than 100 Group Chat messages follow it', async () => {
+    const share = groupChatShare({ createdAt: new Date(Date.now() - 30 * MINUTE) })
+    const privateCard = privateChatCard({ status: 'sent', messageId: share._id.toString() })
+    const laterChat = Array.from({ length: 101 }, (_, i) =>
+      message({ body: `Chat message ${i}`, channels: ['chat'], createdAt: new Date(Date.now() - (20 - i / 10) * MINUTE) })
+    )
+
+    const { sharedChatHistory, privateMessages } = await promptInputFor([share, privateCard, ...laterChat])
+
+    expect(sharedChatHistory).not.toContain(headline)
+    expect(privateMessages).toContain('and the participant shared it to the shared chat')
   })
 
   it("shows the assistant's own Group Chat explanation as posted by the assistant", async () => {
@@ -165,7 +178,7 @@ describe('moderatorNotifier respond: Unpacker cards in the prompt', () => {
 
     const { sharedChatHistory } = await promptInputFor([post, message({ body: 'Great talk', channels: ['chat'] })])
 
-    expect(sharedChatHistory).toContain(`Assistant: posted an explanation of "${headline}"`)
+    expect(sharedChatHistory).toContain(`Assistant: posted an explanation of a passage (title: ${headline}`)
     expect(sharedChatHistory).not.toContain('Missing the reliability target')
   })
 

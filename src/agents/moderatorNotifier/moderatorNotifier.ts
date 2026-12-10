@@ -6,7 +6,8 @@ import {
   ConversationEvent,
   ConversationHistory,
   IChannel,
-  IMessage
+  IMessage,
+  UnpackDestination
 } from '../../types/index.types.js'
 import { QuestionResultSummary, QuestionResults } from './moderatorNotifier.types.js'
 import { defaultLLMModel, defaultLLMPlatform } from '../helpers/getModelChat.js'
@@ -18,8 +19,8 @@ import logger from '../../config/logger.js'
 import access from '../../auth/access.js'
 import { extractMessageText } from '../helpers/slashCommandParser.js'
 import findWarmUpAnswers from '../helpers/warmUpAnswers.js'
-import { findMessages } from '../../utils/messageVisibility.js'
-import { GROUP_CHAT_CHANNELS } from '../helpers/groupChatChannel.js'
+import { filterForAudience, findMessages, hideContextOf } from '../../utils/messageVisibility.js'
+import { GROUP_CHAT_CHANNELS, isGroupChatMessage } from '../helpers/groupChatChannel.js'
 import { describeUnpackCard } from '../helpers/unpackPassage.js'
 
 const SYSTEM_PROMPT = `You are a Moderator Assistant monitoring a live event. Your sole job is to detect moments when the human moderator should be alerted — not to intervene in the public chat yourself.
@@ -124,12 +125,21 @@ function getPreviousAlerts(messages, agentName) {
 }
 
 // A shared explanation repeats the Private Chat card word for word, which the model read as accidental or duplicate posting
-function summarizeUnpackCards(visibleGroupChatPostIds: Set<string> = new Set()) {
+function summarizeUnpackCards(postedIn: UnpackDestination, visibleGroupChatPostIds: Set<string> = new Set()) {
   return (message) => {
     if (message.bodyType !== 'json' || message.body?.type !== 'unpack_explanation') return message
-    const summary = describeUnpackCard(message.body, { fromAgent: message.fromAgent, visibleGroupChatPostIds })
+    const summary = describeUnpackCard(message.body, { postedIn, fromAgent: message.fromAgent, visibleGroupChatPostIds })
     return { ...message, bodyType: 'text', body: summary }
   }
+}
+
+// Every Group Chat post the model may read, not only the last 100, so a share that scrolled out of the history still counts
+function findVisibleGroupChatPostIds(messages): Set<string> {
+  return new Set(
+    filterForAudience(messages, 'model', hideContextOf(messages))
+      .filter((message) => isGroupChatMessage(message.channels))
+      .map((message) => message._id.toString())
+  )
 }
 
 const WARM_UP_THEMES_SCHEMA = z.object({
@@ -352,9 +362,8 @@ ${results.map((r) => `* ${r.label}: ${r.count}`).join('\n')}`
       { count: 100, channels: GROUP_CHAT_CHANNELS, endTime: conversationHistory.end },
       null,
       null,
-      summarizeUnpackCards()
+      summarizeUnpackCards('groupChat')
     )
-    const visibleGroupChatPostIds = new Set<string>(sharedChatHistory.messages.map((msg) => msg._id.toString()))
 
     const privateHistory = getConversationHistory(
       this.conversation.messages,
@@ -365,7 +374,7 @@ ${results.map((r) => `* ${r.label}: ${r.count}`).join('\n')}`
       },
       null,
       this.conversation.channels.filter((c: IChannel) => c.direct).map((c: IChannel) => c.name),
-      summarizeUnpackCards(visibleGroupChatPostIds)
+      summarizeUnpackCards('privateChat', findVisibleGroupChatPostIds(this.conversation.messages))
     )
     privateHistory.messages = privateHistory.messages.filter((msg) => !isModCommand(msg))
 

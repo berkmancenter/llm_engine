@@ -8,6 +8,7 @@ import { formatTranscript } from './llmInputFormatters.js'
 import PLAIN_LANGUAGE_TERM_RULES from './plainLanguageRules.js'
 import {
   TRANSCRIPT_CHANNEL,
+  UnpackDestination,
   UnpackExplanation,
   UnpackPassage,
   UnpackPassageSections,
@@ -97,29 +98,35 @@ function shortenQuote(quote: string) {
   return `${kept.trimEnd()}...`
 }
 
+// No quotation marks here: the chat formatters quote the whole line, and headlines often contain quotes of their own
 function passageLabel({ headline, quote }: Partial<UnpackExplanation>) {
-  if (headline && quote) return `"${headline}" (quote: "${shortenQuote(quote)}")`
-  if (headline) return `"${headline}"`
-  if (quote) return `the passage "${shortenQuote(quote)}"`
-  return 'a passage of the talk'
+  const parts = [headline && `title: ${headline}`, quote && `quote: ${shortenQuote(quote)}`].filter(Boolean)
+  return parts.length > 0 ? `a passage (${parts.join('; ')})` : 'a passage of the talk'
 }
 
 /**
  * One line standing in for an Unpacker card in an AI model's chat input, without the speaker's name, which the
- * chat formatters add. The share is only mentioned when its Group Chat post is in `visibleGroupChatPostIds`, so a
- * post a moderator hid can't reach the model through the Private Chat card.
+ * chat formatters add. `postedIn` is the chat the card was read from, so the wording never depends on the card's own
+ * `destination`. The share is only mentioned when its Group Chat post is in `visibleGroupChatPostIds`, so a post a
+ * moderator hid can't reach the model through the Private Chat card.
  */
 export function describeUnpackCard(
   card: Partial<UnpackExplanation>,
-  { fromAgent, visibleGroupChatPostIds = new Set() }: { fromAgent: boolean; visibleGroupChatPostIds?: Set<string> }
+  {
+    postedIn,
+    fromAgent,
+    visibleGroupChatPostIds = new Set()
+  }: { postedIn: UnpackDestination; fromAgent: boolean; visibleGroupChatPostIds?: Set<string> }
 ): string {
   const label = passageLabel(card)
-  if (card.destination === 'groupChat') {
+  if (postedIn === 'groupChat') {
     return fromAgent ? `posted an explanation of ${label}` : `shared the assistant's explanation of ${label}`
   }
   const share = card.groupChatShare
   const shared = share?.status === 'sent' && visibleGroupChatPostIds.has(share.messageId)
-  return `explained, because the participant asked, ${label}${shared ? ' (they shared it to the shared chat)' : ''}`
+  return `explained, because the participant asked, ${label}${
+    shared ? ', and the participant shared it to the shared chat' : ''
+  }`
 }
 
 /** A shared card for chat platforms that show plain text only. The platform adds the sharer's name in front. */
