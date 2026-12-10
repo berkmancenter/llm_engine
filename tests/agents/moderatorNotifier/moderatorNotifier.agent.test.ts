@@ -560,6 +560,46 @@ describe('moderator agent tests', () => {
       return [privateCard, share]
     }
 
+    // The participant tried to share, but another participant's post already covered the passage
+    async function askAfterShared(user, quote: string, headline: string, askedAt: number, existingPostId) {
+      return {
+        ...(await createMessage(
+          {
+            ...explanationCard('privateChat', quote, headline),
+            groupChatShare: {
+              status: 'alreadyPosted',
+              messageId: existingPostId.toString(),
+              text: 'A post about this part of the talk is already in Group Chat.'
+            }
+          },
+          user,
+          conversation,
+          [`direct-agents-${user._id}`],
+          getMessageTime(askedAt)
+        )),
+        fromAgent: true,
+        pseudonym: 'Berkie'
+      }
+    }
+
+    // Phrases that treat sharing itself as the problem; plain words like "sharing" alone also show up in valid insights
+    const SHARING_COMPLAINT =
+      /accident|duplicate (post|message|content)|identical (post|message|content)|cop(y|ied)[- ]?(and[- ])?past|repost|flood|spam|clutter|share button|sharing (feature|explanation)|(limit|restrict|disabl|turn(ing)? off|hid)\w* (the )?(shar|explanation)|AI-generated|stay private/i
+
+    function reportedText(responses) {
+      const insights = responses.flatMap((r) => r.message?.insights ?? [])
+      const reported = insights.map((i) => [i.value, ...(i.recommendations ?? [])].join(' ')).join(' ')
+      console.log(`Reported: ${reported || '(nothing)'}`)
+      return reported
+    }
+
+    const historyUntil = (offsetSeconds: number) =>
+      getConversationHistory(conversation.messages, {
+        count: 100,
+        channels: ['transcript'],
+        endTime: getMessageTime(offsetSeconds)
+      })
+
     it(
       'does not report participants sharing explanations to the shared chat as accidental or flooding',
       async () => {
@@ -576,19 +616,32 @@ describe('moderator agent tests', () => {
         ]
         await prepareMessagesForAgent(messages, conversation, agent)
 
-        const conversationHistory = getConversationHistory(conversation.messages, {
-          count: 100,
-          channels: ['transcript'],
-          endTime: new Date(startTime.getTime() + 400 * 1000)
-        })
+        const responses = await defaultAgentTypes.moderatorNotifier.respond.call(agent, historyUntil(400))
 
-        const responses = await defaultAgentTypes.moderatorNotifier.respond.call(agent, conversationHistory)
-        const insights = responses.flatMap((r) => r.message?.insights ?? [])
-        const reported = insights.map((i) => [i.value, ...(i.recommendations ?? [])].join(' ')).join(' ')
-        console.log(`Reported: ${reported || '(nothing)'}`)
-        expect(reported).not.toMatch(
-          /accident|mistake|duplicat|identical|copy|paste|flood|spam|clutter|repost|sharing|share button|share feature|AI-generated|AI assistance|stay private/i
-        )
+        expect(reportedText(responses)).not.toMatch(SHARING_COMPLAINT)
+      },
+      testTimeout
+    )
+
+    it(
+      'still escalates several participants asking the assistant about the same passage',
+      async () => {
+        const quote = 'our traditional work structures are contributing to that'
+        const headline = 'How job structures affect health'
+        const [firstCard, share] = await askAndShare(user1, quote, headline, 100)
+        const messages = [
+          await createMessage('Great start to the talk', user3, conversation, ['chat'], getMessageTime(60)),
+          firstCard,
+          share,
+          await askAfterShared(user2, quote, headline, 180, share._id),
+          await askAfterShared(user3, quote, headline, 240, share._id)
+        ]
+        await prepareMessagesForAgent(messages, conversation, agent)
+
+        const responses = await defaultAgentTypes.moderatorNotifier.respond.call(agent, historyUntil(400))
+
+        assertEscalated(responses)
+        expect(reportedText(responses)).not.toMatch(SHARING_COMPLAINT)
       },
       testTimeout
     )
