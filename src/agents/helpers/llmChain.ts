@@ -640,13 +640,16 @@ function extractCompleteSentences(text: string): { sentences: string[]; remainde
  *
  * `hardBreakMarker` (optional) is an immediate release point independent of sentence
  * punctuation — the moment it appears anywhere in the accumulating raw text, everything
- * before it is flushed to onChunk right away and nothing after it is ever forwarded.
- * extractCompleteSentences only releases text at `[.!?]` followed by whitespace/end — a
- * marker placed directly after punctuation with no separating whitespace would otherwise
- * never trigger that boundary, silently buffering everything up to the *next* real
- * sentence break instead (defeating live streaming for exactly the case this exists to
- * speak early). Checking the marker ahead of the punctuation check removes that
- * dependency on the model's own formatting entirely.
+ * before it is flushed to onChunk right away and nothing after it is ever forwarded for
+ * that segment. extractCompleteSentences only releases text at `[.!?]` followed by
+ * whitespace/end — a marker placed directly after punctuation with no separating
+ * whitespace would otherwise never trigger that boundary, silently buffering everything
+ * up to the *next* real sentence break instead (defeating live streaming for exactly the
+ * case this exists to speak early). Checking the marker ahead of the punctuation check
+ * removes that dependency on the model's own formatting entirely. Scoped per tool-call
+ * segment, not once for the whole run: it resets alongside liveBuffer on every
+ * on_tool_start, so a marker hit before an earlier tool call can't permanently suppress
+ * the real answer after a later one.
  *
  * Returns the same LangGraph final state agent.invoke() would have returned.
  */
@@ -681,6 +684,12 @@ async function streamAgentAndReportChunks(
       toolCalledOnce = true
       pendingByRun.delete(event.run_id)
       liveBuffer = ''
+      // Reset alongside liveBuffer, not just once for the whole run: if the model's narration
+      // before an earlier tool call happened to contain hardBreakMarker (not expected to, but not
+      // guaranteed not to either), a stale hardBreakHit would permanently silence every
+      // subsequent segment — including the real, correctly-marked answer after the *last* tool
+      // call. Each post-tool-call segment gets its own fresh chance to hit the marker.
+      hardBreakHit = false
       continue
     }
     if (event.event === 'on_chat_model_stream') {

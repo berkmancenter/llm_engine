@@ -253,6 +253,24 @@ describe('streamAgentAndReportChunks', () => {
       expect(chunks).toEqual(['Short paraphrase.'])
     })
 
+    it('resets per tool call, so a marker hit before an earlier tool call does not silence the real answer after a later one', async () => {
+      const chunks: string[] = []
+      const events = [
+        toolStartEvent('t1'),
+        // Narration before a second tool call that happens to contain the marker too — without
+        // a reset, this would permanently suppress everything from here on, including the real,
+        // correctly-marked paraphrase below.
+        chatStreamEvent('r2', 'Let me check.</voice>'),
+        toolStartEvent('t2'),
+        chatStreamEvent('r3', 'Real paraphrase.</voice>Full real answer here.'),
+        langgraphEndEvent(FINAL_STATE)
+      ]
+
+      await streamAgentAndReportChunks(makeAgent(events), [], 20, (t) => chunks.push(t), '</voice>')
+
+      expect(chunks).toEqual(['Let me check.', 'Real paraphrase.'])
+    })
+
     it('is a no-op when the marker never appears — unchanged from existing behavior', async () => {
       const chunks: string[] = []
       const events = [
