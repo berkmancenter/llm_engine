@@ -137,13 +137,19 @@ const VOICE_SECTION_START_MARKER = '<voice>'
  * text. Keyed only on the closing marker — a leading `<voice>` tag is stripped if present
  * but never required, since the closing marker alone is enough to know where to cut.
  *
- * Returns `voiceText: null` (with `chatText` unchanged) when the marker is missing — there
- * is no recovery here by design; callers should treat that as "use the full text as-is",
- * the same behavior as before this feature existed.
+ * Returns `voiceText: null` when the marker is missing — there is no recovery of a spoken
+ * paraphrase here by design; callers should treat that as "use the full text as-is", the same
+ * behavior as before this feature existed. `chatText` still strips a leading `<voice>` tag in
+ * this case, though: an opened-but-never-closed tag would otherwise show up verbatim in chat.
  */
 export function parseVoiceSection(fullText: string): { voiceText: string | null; chatText: string } {
   const markerIndex = fullText.indexOf(VOICE_SECTION_END_MARKER)
-  if (markerIndex === -1) return { voiceText: null, chatText: fullText }
+  if (markerIndex === -1) {
+    const chatText = fullText.startsWith(VOICE_SECTION_START_MARKER)
+      ? fullText.slice(VOICE_SECTION_START_MARKER.length).trim()
+      : fullText
+    return { voiceText: null, chatText }
+  }
 
   let voiceText = fullText.slice(0, markerIndex).trim()
   if (voiceText.startsWith(VOICE_SECTION_START_MARKER)) {

@@ -243,6 +243,11 @@ describe('parseVoiceSection', () => {
     expect(result).toEqual({ voiceText: null, chatText: 'Just one plain answer, no marker at all.' })
   })
 
+  it('strips a leading <voice> tag from chatText when opened but never closed, so it never leaks into chat', () => {
+    const result = parseVoiceSection('<voice>Started the paraphrase but never closed it.')
+    expect(result).toEqual({ voiceText: null, chatText: 'Started the paraphrase but never closed it.' })
+  })
+
   it('splits on the first closing marker when one appears more than once', () => {
     const result = parseVoiceSection('<voice>Short.</voice>Detail mentions a literal </voice> string.')
     expect(result).toEqual({ voiceText: 'Short.', chatText: 'Detail mentions a literal </voice> string.' })
