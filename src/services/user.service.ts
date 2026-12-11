@@ -553,8 +553,7 @@ const updatePreferences = async (userId, updateBody) => {
 
   user.preferences = {
     ...user.preferences,
-    ...(updateBody.visualResponse !== undefined && { visualResponse: updateBody.visualResponse }),
-    ...(updateBody.jargonClarification !== undefined && { jargonClarification: updateBody.jargonClarification })
+    ...(updateBody.visualResponse !== undefined && { visualResponse: updateBody.visualResponse })
   }
   user.markModified('preferences')
   await user.save()

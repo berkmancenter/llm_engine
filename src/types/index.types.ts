@@ -128,7 +128,6 @@ export interface IBaseUser {
 
 export interface IUserPreferences {
   visualResponse?: boolean
-  jargonClarification?: boolean
 }
 
 export interface IUser {
