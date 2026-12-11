@@ -1350,6 +1350,17 @@ components:
           type: array
           items:
             type: string
+        eventLinks:
+          type: object
+          readOnly: true
+          additionalProperties:
+            type: object
+            additionalProperties:
+              $ref: '#/components/schemas/EventLink'
+          description: >
+            Server-computed; not settable by clients. Keyed first by platform name (e.g.
+            "nextspace"), then by link key (e.g. "participant", "moderator", "presentation").
+            Rebuilt whenever the conversation's platforms, channels, or name change.
         followers:
           type: array
           items:
@@ -1613,6 +1624,27 @@ components:
                       type: array
                       items:
                         type: string
+
+    EventLink:
+      type: object
+      required:
+        - url
+        - label
+      properties:
+        url:
+          type: string
+          description: >
+            The full event link. Embeds the relevant channel passcode(s) in its query string
+            for passcode-free entry — treat as sensitive, especially for a moderator link.
+        shortUrl:
+          type: string
+          description: A shortened version of url, when link shortening is configured; absent otherwise.
+        label:
+          type: string
+          description: Human-readable label for this link (e.g. "Moderator link").
+        description:
+          type: string
+          description: Short usage hint (e.g. "keep this one private").
 
     Resource:
       type: object
