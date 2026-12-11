@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import crypto from 'crypto'
 import httpStatus from 'http-status'
 import config from '../../config/config.js'
 import { Conversation, Topic, Follower, Message, Channel, Agent, ConversationMembership } from '../../models/index.js'
@@ -47,14 +48,23 @@ export { updateTranscriptStatus }
 const returnFields =
   'name slug locked owner createdAt active draft conversationType platforms eventLinks scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
 
-/* Each link's short code is '<conversation slug>-<link key>' (e.g. 'spring-report-moderator'),
-   scoped per platform+key so the 3 links on one conversation never collide with each other —
-   except 'participant', the one most likely to be shared/typed, which gets the bare slug with no
-   suffix (e.g. 'spring-report'). The long url is stable across updates (derived from the
-   conversation id + channel passcodes, neither of which change on edit), so a previously-shortened
-   link is reused as-is rather than re-requested. A renamed conversation changes its slug, so its code no longer matches any
-   previous short link and a new one is created instead of reusing the (now differently-coded) old
-   one. */
+const LINK_SUFFIX_LENGTH = 6
+function linkSecuritySuffix(url: string): string {
+  return crypto.createHash('sha256').update(url).digest('hex').slice(0, LINK_SUFFIX_LENGTH)
+}
+
+/* Each link's short code is '<conversation slug>-<link key>-<suffix>' (e.g.
+   'spring-report-moderator-a1b2c3'), scoped per platform+key so the links on one conversation
+   never collide with each other — except 'participant', which omits the key (e.g.
+   'spring-report-a1b2c3') since it's the default/most-shared link and doesn't need a label to be
+   understood. Every key, participant included, still gets the security suffix — see
+   linkSecuritySuffix. The long url is stable across updates (derived from the conversation id +
+   channel passcodes, neither of which change on edit), so a previously-shortened link is reused
+   as-is rather than re-requested — and since the suffix is derived from that same url, any change
+   to the url (a passcode rotation, say) changes the suffix too and correctly forces a new short
+   link instead of silently reusing a stale one. A renamed conversation changes its slug, so its
+   code no longer matches any previous short link and a new one is created instead of reusing the
+   (now differently-coded) old one. */
 async function shortenLinks(
   conversationSlug: string,
   links: Record<string, EventLink>,
@@ -62,7 +72,8 @@ async function shortenLinks(
 ): Promise<Record<string, EventLink>> {
   const entries = await Promise.all(
     Object.entries(links).map(async ([key, link]) => {
-      const shortened = key === 'participant' ? conversationSlug : `${conversationSlug}-${key}`
+      const suffix = linkSecuritySuffix(link.url)
+      const shortened = key === 'participant' ? `${conversationSlug}-${suffix}` : `${conversationSlug}-${key}-${suffix}`
       const previous = previousLinks?.[key]
       if (previous?.url === link.url && previous.shortUrl?.split('/').pop() === shortened) {
         return [key, { ...link, shortUrl: previous.shortUrl }] as const
