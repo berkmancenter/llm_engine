@@ -31,10 +31,14 @@ import isPreEventWindowOpen from './conversation.service/preEventWindow.js'
 import schedule from '../jobs/schedule.js'
 import messageService, { agentResponseToMessageData } from './message.service.js'
 import { resolveDisplayName } from './user.service.js'
+import websocketGateway from '../websockets/websocketGateway.js'
 import {
   CHAT_CHANNEL,
   IUnpackPassageExplanation,
   ReadyUnpackPassageExplanation,
+  UnpackAskCount,
+  UnpackAskerGroup,
+  UnpackCountEvent,
   UnpackDestination,
   UnpackEvent,
   UnpackExplanation,
@@ -55,8 +59,13 @@ const UNPACK_MODEL = resolveBedrockModel(config.unpackLLMModel)
 export const UNPACK_GROUP_CHAT_POST_WINDOW_MS = 2 * 60 * 1000 // 2 min
 // When each participant started their last Group Chat post that went through, so the window runs from that post
 const lastGroupChatPosts = new Map<string, number>()
+// When explaining each whole chunk for an automatic post last failed
+const failedWholeChunks = new Map<string, number>()
 // Posts block a whole transcript chunk, which can hold other sentences than the one this person picked
 const UNPACK_ALREADY_POSTED_TEXT = 'A post about this part of the talk is already in Group Chat.'
+const UNPACK_AUTO_POST_ASKERS = 3
+const UNPACK_AUTO_POST_FOOTER =
+  "Posted automatically because several people asked about this passage. Their names aren't shown."
 const UNPACK_WAIT_POLL_MS = 250
 const UNPACK_WAIT_SLOW_POLL_MS = 1000
 const UNPACK_WAIT_FAST_POLLING_MS = 1000
@@ -78,7 +87,9 @@ export const UNPACK_TIMING = {
   // A Group Chat post still `posting` after this long was most likely left behind by a server that stopped
   staleGroupPostMs: 60 * 1000,
   // How long a share waits for another post of the same passage to finish before asking to try again
-  groupPostWaitMs: 10 * 1000
+  groupPostWaitMs: 10 * 1000,
+  // Every send past the threshold retries the automatic post, so a failing model would otherwise be called each time
+  automaticPostRetryMs: 60 * 1000
 }
 
 const backgroundWork = new Set<Promise<unknown>>()
@@ -273,6 +284,41 @@ async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passa
   return { ask, card, explanation: cardToPreview({ ...body, headline, range }) }
 }
 
+/**
+ * How many different people sent an ask touching each chunk, and whether `userId` is one of them. Catch me up asks
+ * are left out: nobody picked those passages.
+ */
+async function countAskers(
+  conversationId: mongoose.Types.ObjectId,
+  chunkIds: mongoose.Types.ObjectId[],
+  userId?: mongoose.Types.ObjectId
+): Promise<UnpackAskCount[]> {
+  const groups: UnpackAskerGroup[] = await UnpackRequest.aggregate([
+    {
+      $match: {
+        conversation: conversationId,
+        mode: 'passage',
+        status: 'sent',
+        postingCard: { $ne: true },
+        chunkIds: { $in: chunkIds }
+      }
+    },
+    { $unwind: '$chunkIds' },
+    { $match: { chunkIds: { $in: chunkIds } } },
+    { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } }
+  ])
+  return chunkIds.map((chunkId) => {
+    const users = groups.find(({ _id }) => _id.equals(chunkId))?.users ?? []
+    return {
+      chunkId: chunkId.toString(),
+      count: users.length,
+      youAsked: userId !== undefined && users.some((user) => user.equals(userId))
+    }
+  })
+}
+
+const passageChunkIds = (passage: UnpackPassage) => passage.pieces.map(({ chunk }) => chunk._id)
+
 const isDuplicateKey = (error) => error?.code === 11000
 
 /** The same parts always give the same ID, so a second request saving the same message fails on the unique `_id`. */
@@ -460,7 +506,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
   const answerId = new mongoose.Types.ObjectId()
   const ask = await UnpackRequest.findOneAndUpdate(
     { _id: askId, status: 'previewed', destinations: 'privateChat' },
-    { status: 'sent', answerMessage: answerId, explanation: explanation._id },
+    { status: 'sent', answerMessage: answerId, explanation: explanation._id, postingCard: true },
     { new: true }
   )
   if (!ask) return
@@ -477,7 +523,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     if (!(await cardSaved(ask.conversation, answerId))) {
       await UnpackRequest.updateOne(
         { _id: askId, answerMessage: answerId },
-        { status: 'previewed', $unset: { answerMessage: 1, explanation: 1 } }
+        { status: 'previewed', $unset: { answerMessage: 1, explanation: 1, postingCard: 1 } }
       )
       throw error
     }
@@ -489,6 +535,9 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     await UnpackRequest.deleteOne({ _id: askId })
     throw transcriptGone()
   }
+  await UnpackRequest.updateOne({ _id: askId }, { $unset: { postingCard: 1 } })
+  // eslint-disable-next-line no-use-before-define
+  runInBackground(announceAsk(event, ask), `announcing ask ${askId} in ${ask.conversation}`)
 }
 
 async function postWaitingAsks(explanation: ReadyUnpackPassageExplanation) {
@@ -613,6 +662,7 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
     return {
       askId: sent.ask._id.toString(),
       explanation: sent.explanation,
+      askCounts: await countAskers(conversation._id, passageChunkIds(passage), user._id),
       sentToPrivateChat: { messageId: sent.card._id.toString(), sentAt: sent.card.createdAt.toISOString() }
     }
   }
@@ -642,7 +692,11 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
       Date.now() - startedAt
     } modelMs=${modelMs}`
   )
-  return { askId: ask._id.toString(), explanation: toPreview(explanation) }
+  return {
+    askId: ask._id.toString(),
+    explanation: toPreview(explanation),
+    askCounts: await countAskers(conversation._id, passageChunkIds(passage), user._id)
+  }
 }
 
 /**
@@ -969,43 +1023,39 @@ function alreadyPosted(askId: mongoose.Types.ObjectId, existingMessageId) {
 }
 
 /**
- * Posts the card as the participant's own Group Chat message and records Group Chat on the ask. When the transcript
- * was cleared while it posted, it removes the post and throws; when its row was taken for abandoned mid-post, it
- * removes the post and returns null. A hidden participant's post has no `rowId`, since it saves no row.
+ * Posts the card to Group Chat as `author`, the sharing participant or the assistant. Returns false when its row was
+ * taken for abandoned mid-post, after removing the post; throws when the transcript was cleared while it posted. A
+ * hidden participant's post has no `rowId`, since it saves no row.
  */
 async function postGroupCard(
   event: UnpackEvent,
   groupChat,
-  user,
-  askId: mongoose.Types.ObjectId,
+  author,
   card: UnpackExplanation,
-  { giveSlotBack, rowId }: { giveSlotBack: () => void; rowId? }
+  { messageId, rowId, giveSlotBack = () => undefined }: { messageId: mongoose.Types.ObjectId; rowId?; giveSlotBack? }
 ) {
   const conversationId = event.conversation._id
   const chunkIds = card.chunkIds.map((id) => new mongoose.Types.ObjectId(id))
-  const messageId = groupChatPostId(askId)
   const forget = async () => {
     if (rowId) await UnpackGroupPost.deleteOne({ _id: rowId })
   }
+  // Adapters forward to chats that can't draw a card, such as Zoom, so they get a short text version
+  const parseOutput = (saved) => ({
+    ...saved.toObject(),
+    bodyType: 'text',
+    body: toSharedChatText(card, event.assistant.agentConfig.botName)
+  })
+  const message = author.agentType
+    ? {
+        ...agentResponseToMessageData(
+          { visible: true, message: card, messageType: 'json', messageId, channels: [groupChat] },
+          author
+        ),
+        parseOutput
+      }
+    : { _id: messageId, conversation: conversationId, body: card, bodyType: 'json', channels: [groupChat], parseOutput }
   try {
-    await messageService.newMessageHandler(
-      {
-        _id: messageId,
-        conversation: conversationId,
-        body: card,
-        bodyType: 'json',
-        channels: [groupChat],
-        // Adapters forward to chats that can't draw a card, such as Zoom, so they get a short text version
-        parseOutput: (saved) => ({
-          ...saved.toObject(),
-          bodyType: 'text',
-          body: toSharedChatText(card, event.assistant.agentConfig.botName)
-        })
-      },
-      user,
-      null,
-      { serverCard: true }
-    )
+    await messageService.newMessageHandler(message, author, null, { serverCard: true })
   } catch (error) {
     if (isDuplicateKey(error)) {
       // Another request for this same card saved the post first, so this one posted nothing
@@ -1026,8 +1076,22 @@ async function postGroupCard(
     await forget()
     giveSlotBack()
     if (!chunksSaved) throw transcriptGone()
-    return null
+    return false
   }
+  return true
+}
+
+/** Posts a participant's share and records Group Chat on their ask. Null when the post was lost to another writer. */
+async function postShare(
+  event: UnpackEvent,
+  groupChat,
+  user,
+  askId: mongoose.Types.ObjectId,
+  card: UnpackExplanation,
+  { giveSlotBack, rowId }: { giveSlotBack: () => void; rowId? }
+) {
+  const messageId = groupChatPostId(askId)
+  if (!(await postGroupCard(event, groupChat, user, card, { messageId, rowId, giveSlotBack }))) return null
   await UnpackRequest.updateOne({ _id: askId }, { $addToSet: { destinations: 'groupChat' } })
   return sentToGroupChat(askId, messageId)
 }
@@ -1052,7 +1116,7 @@ async function tryToPostToGroupChat(event: UnpackEvent, groupChat, user, askId: 
     if (isDuplicateKey(error)) return null
     throw error
   }
-  return postGroupCard(event, groupChat, user, askId, card, { giveSlotBack, rowId: row._id })
+  return postShare(event, groupChat, user, askId, card, { giveSlotBack, rowId: row._id })
 }
 
 /**
@@ -1075,15 +1139,131 @@ async function postToGroupChat(event: UnpackEvent, groupChat, user, askId: mongo
     await settleAbandonedGroupPosts(conversationId, chunkIds)
     await releaseHiddenAuthorsPosts(conversationId, chunkIds, hiddenAuthors)
     const existing = await waitForGroupPost(chunkIds, deadline)
-    if (existing?.ask.equals(askId)) return sentToGroupChat(askId, existing.message)
+    if (existing?.ask?.equals(askId)) return sentToGroupChat(askId, existing.message)
     if (existing) return alreadyPosted(askId, existing.message)
     if (userIsHidden) {
       const giveSlotBack = takeGroupChatSlot(`${conversationId}:${user._id}`)
-      return postGroupCard(event, groupChat, user, askId, card, { giveSlotBack })
+      return postShare(event, groupChat, user, askId, card, { giveSlotBack })
     }
     const posted = await tryToPostToGroupChat(event, groupChat, user, askId, card)
     if (posted) return posted
     if (Date.now() >= deadline) throw unpackFailed()
+  }
+}
+
+function automaticPostBlocker(conversation) {
+  if (conversation.locked) return 'the event is locked'
+  if (isPreEventWindowOpen(conversation)) return "the event hasn't started"
+  if (conversation.endTime && !conversation.active) return 'the event has ended'
+  return null
+}
+
+/**
+ * The saved explanation of a whole transcript chunk, written now if nobody has asked about all of it. Null when the
+ * chunk is gone or too long to explain; throws when the explanation can't be written.
+ */
+async function explainWholeChunk(conversation, chunkId: mongoose.Types.ObjectId) {
+  const [chunk] = await findMessages(
+    conversation._id,
+    'model',
+    { _id: chunkId, ...TRANSCRIPT_TEXT_CHUNKS },
+    { select: 'body', lean: true }
+  )
+  if (!chunk) return null
+  const id = chunkId.toString()
+  let passage: UnpackPassage
+  try {
+    passage = await resolvePassage(conversation._id, {
+      startMessageId: id,
+      startOffset: 0,
+      endMessageId: id,
+      endOffset: chunk.body.length
+    })
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    logger.warn(`unpack: chunk ${id} in ${conversation._id} can't be explained whole (${error.message})`)
+    return null
+  }
+  const claim = await claimExplanation(conversation._id, passage)
+  if (isReady(claim.explanation)) return claim.explanation
+  if (claim.mustWrite) {
+    const { ready } = await writeExplanation(conversation, claim.explanation, passage, new Date())
+    if (ready) return ready
+  }
+  return waitForExplanation(conversation, passage, Date.now() + UNPACK_TIMING.previewBudgetMs)
+}
+
+/**
+ * Has the assistant post a chunk's explanation to Group Chat, naming nobody, unless a post already covers the chunk.
+ * Saves the row before posting, so when several sends reach the threshold at once, the unique index lets one through.
+ */
+async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.ObjectId, askCount: number) {
+  const { assistant } = event
+  // The event may have been loaded when the send started, so a lock since then would only show up as a failed post
+  const conversation = await Conversation.findById(event.conversation._id)
+  if (!conversation) return
+  const blocker = automaticPostBlocker(conversation)
+  const groupChat = await Channel.findOne({ _id: { $in: conversation.channels }, name: CHAT_CHANNEL })
+  if (blocker || !groupChat) {
+    logger.info(
+      `unpack: no automatic Group Chat post about ${chunkId} in ${conversation._id}: ${blocker ?? 'no Group Chat'}`
+    )
+    return
+  }
+  const { hiddenAuthors } = await loadHideContext(conversation._id)
+  await settleAbandonedGroupPosts(conversation._id, [chunkId])
+  await releaseHiddenAuthorsPosts(conversation._id, [chunkId], hiddenAuthors)
+  if (await UnpackGroupPost.exists({ chunkIds: chunkId })) return
+  const failedAt = failedWholeChunks.get(chunkId.toString())
+  if (failedAt !== undefined && Date.now() - failedAt < UNPACK_TIMING.automaticPostRetryMs) return
+  let explanation: ReadyUnpackPassageExplanation | null
+  try {
+    explanation = await explainWholeChunk(conversation, chunkId)
+  } catch (error) {
+    failedWholeChunks.set(chunkId.toString(), Date.now())
+    logger.warn(`unpack: no automatic Group Chat post about ${chunkId} in ${conversation._id} for now`, error)
+    return
+  }
+  failedWholeChunks.delete(chunkId.toString())
+  if (!explanation) return
+  const messageId = stableMessageId('unpackAutomaticGroupChatPost', chunkId)
+  let row
+  try {
+    row = await UnpackGroupPost.create({
+      conversation: conversation._id,
+      chunkIds: [chunkId],
+      message: messageId,
+      status: 'posting'
+    })
+  } catch (error) {
+    if (isDuplicateKey(error)) return
+    throw error
+  }
+  const card = toCard(explanation, 'groupChat')
+  await postGroupCard(
+    event,
+    groupChat,
+    assistant,
+    { ...card, askCount, footer: UNPACK_AUTO_POST_FOOTER, text: `${card.text}\n\n${UNPACK_AUTO_POST_FOOTER}` },
+    { messageId, rowId: row._id }
+  )
+}
+
+async function announceAsk(event: UnpackEvent, ask) {
+  const counts = await countAskers(ask.conversation, ask.chunkIds)
+  for (const { chunkId, count } of counts) {
+    const countEvent: UnpackCountEvent = { chunkId, count }
+    runInBackground(
+      websocketGateway.broadcast(ask.conversation.toString(), 'unpack:count', countEvent, [TRANSCRIPT_CHANNEL]),
+      `announcing the count for ${chunkId} in ${ask.conversation}`
+    )
+    // At or over, so a later send retries a post that was skipped or failed
+    if (count >= UNPACK_AUTO_POST_ASKERS) {
+      runInBackground(
+        postAutomatically(event, new mongoose.Types.ObjectId(chunkId), count),
+        `posting ${chunkId} in ${ask.conversation} to Group Chat automatically`
+      )
+    }
   }
 }
 

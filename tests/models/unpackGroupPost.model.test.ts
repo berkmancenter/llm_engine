@@ -30,10 +30,8 @@ describe('UnpackGroupPost model', () => {
     await expect(UnpackGroupPost.create(post([new mongoose.Types.ObjectId()]))).resolves.toBeDefined()
   })
 
-  it('rejects a post without the ask it came from', async () => {
-    await expect(UnpackGroupPost.create({ ...post([new mongoose.Types.ObjectId()]), ask: undefined })).rejects.toThrow(
-      mongoose.Error.ValidationError
-    )
+  it("accepts a post with no ask, as the assistant's own posts have", async () => {
+    await expect(UnpackGroupPost.create({ ...post([new mongoose.Types.ObjectId()]), ask: undefined })).resolves.toBeDefined()
   })
 
   it('rejects a status it does not know', async () => {

@@ -393,6 +393,12 @@ describe('toSharedChatText', () => {
     )
   })
 
+  it("says how many people asked when it is the assistant's own post", () => {
+    const [opening] = toSharedChatText({ ...card, askCount: 3 }, 'Sage').split('\n\n')
+
+    expect(opening).toBe('3 people asked Sage to unpack this:')
+  })
+
   it('cuts a long quote at the last whole word that fits and marks the cut', () => {
     const quote = 'reliability '.repeat(40).trim()
 

@@ -83,6 +83,9 @@ router
  *       eventLocked. If the card can't be posted for another reason, the request fails and can be sent again.
  *       A send that has to start a new explanation counts toward the same per-minute limit as a preview. Only
  *       `privateChat` is accepted: Group Chat posts start from a Private Chat card, through the share call.
+ *       Once the card posts, everyone in the transcript channel's room gets an `unpack:count` websocket event
+ *       (UnpackCountEvent) for each chunk the passage touches. When that brings a chunk to 3 people and no
+ *       Group Chat post covers it yet, the assistant posts the whole chunk's explanation to Group Chat.
  *     tags: [Unpack]
  *     security:
  *       - bearerAuth: []
