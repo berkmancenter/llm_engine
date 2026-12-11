@@ -36,6 +36,9 @@ import {
   CHAT_CHANNEL,
   IUnpackPassageExplanation,
   ReadyUnpackPassageExplanation,
+  UnpackAskCount,
+  UnpackAskerGroup,
+  UnpackCountEvent,
   UnpackDestination,
   UnpackEvent,
   UnpackExplanation,
@@ -56,6 +59,8 @@ const UNPACK_MODEL = resolveBedrockModel(config.unpackLLMModel)
 export const UNPACK_GROUP_CHAT_POST_WINDOW_MS = 2 * 60 * 1000 // 2 min
 // When each participant started their last Group Chat post that went through, so the window runs from that post
 const lastGroupChatPosts = new Map<string, number>()
+// When explaining each whole chunk for an automatic post last failed
+const failedWholeChunks = new Map<string, number>()
 // Posts block a whole transcript chunk, which can hold other sentences than the one this person picked
 const UNPACK_ALREADY_POSTED_TEXT = 'A post about this part of the talk is already in Group Chat.'
 const UNPACK_AUTO_POST_ASKERS = 3
@@ -82,7 +87,9 @@ export const UNPACK_TIMING = {
   // A Group Chat post still `posting` after this long was most likely left behind by a server that stopped
   staleGroupPostMs: 60 * 1000,
   // How long a share waits for another post of the same passage to finish before asking to try again
-  groupPostWaitMs: 10 * 1000
+  groupPostWaitMs: 10 * 1000,
+  // Every send past the threshold retries the automatic post, so a failing model would otherwise be called each time
+  automaticPostRetryMs: 60 * 1000
 }
 
 const backgroundWork = new Set<Promise<unknown>>()
@@ -285,9 +292,17 @@ async function countAskers(
   conversationId: mongoose.Types.ObjectId,
   chunkIds: mongoose.Types.ObjectId[],
   userId?: mongoose.Types.ObjectId
-) {
-  const groups: { _id: mongoose.Types.ObjectId; users: mongoose.Types.ObjectId[] }[] = await UnpackRequest.aggregate([
-    { $match: { conversation: conversationId, mode: 'passage', status: 'sent', chunkIds: { $in: chunkIds } } },
+): Promise<UnpackAskCount[]> {
+  const groups: UnpackAskerGroup[] = await UnpackRequest.aggregate([
+    {
+      $match: {
+        conversation: conversationId,
+        mode: 'passage',
+        status: 'sent',
+        postingCard: { $ne: true },
+        chunkIds: { $in: chunkIds }
+      }
+    },
     { $unwind: '$chunkIds' },
     { $match: { chunkIds: { $in: chunkIds } } },
     { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } }
@@ -491,7 +506,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
   const answerId = new mongoose.Types.ObjectId()
   const ask = await UnpackRequest.findOneAndUpdate(
     { _id: askId, status: 'previewed', destinations: 'privateChat' },
-    { status: 'sent', answerMessage: answerId, explanation: explanation._id },
+    { status: 'sent', answerMessage: answerId, explanation: explanation._id, postingCard: true },
     { new: true }
   )
   if (!ask) return
@@ -508,7 +523,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     if (!(await cardSaved(ask.conversation, answerId))) {
       await UnpackRequest.updateOne(
         { _id: askId, answerMessage: answerId },
-        { status: 'previewed', $unset: { answerMessage: 1, explanation: 1 } }
+        { status: 'previewed', $unset: { answerMessage: 1, explanation: 1, postingCard: 1 } }
       )
       throw error
     }
@@ -520,6 +535,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     await UnpackRequest.deleteOne({ _id: askId })
     throw transcriptGone()
   }
+  await UnpackRequest.updateOne({ _id: askId }, { $unset: { postingCard: 1 } })
   // eslint-disable-next-line no-use-before-define
   runInBackground(announceAsk(event, ask), `announcing ask ${askId} in ${ask.conversation}`)
 }
@@ -1144,7 +1160,7 @@ function automaticPostBlocker(conversation) {
 
 /**
  * The saved explanation of a whole transcript chunk, written now if nobody has asked about all of it. Null when the
- * chunk is gone or too long to explain.
+ * chunk is gone or too long to explain; throws when the explanation can't be written.
  */
 async function explainWholeChunk(conversation, chunkId: mongoose.Types.ObjectId) {
   const [chunk] = await findMessages(
@@ -1182,7 +1198,10 @@ async function explainWholeChunk(conversation, chunkId: mongoose.Types.ObjectId)
  * Saves the row before posting, so when several sends reach the threshold at once, the unique index lets one through.
  */
 async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.ObjectId, askCount: number) {
-  const { conversation, assistant } = event
+  const { assistant } = event
+  // The event may have been loaded when the send started, so a lock since then would only show up as a failed post
+  const conversation = await Conversation.findById(event.conversation._id)
+  if (!conversation) return
   const blocker = automaticPostBlocker(conversation)
   const groupChat = await Channel.findOne({ _id: { $in: conversation.channels }, name: CHAT_CHANNEL })
   if (blocker || !groupChat) {
@@ -1195,7 +1214,17 @@ async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.Obj
   await settleAbandonedGroupPosts(conversation._id, [chunkId])
   await releaseHiddenAuthorsPosts(conversation._id, [chunkId], hiddenAuthors)
   if (await UnpackGroupPost.exists({ chunkIds: chunkId })) return
-  const explanation = await explainWholeChunk(conversation, chunkId)
+  const failedAt = failedWholeChunks.get(chunkId.toString())
+  if (failedAt !== undefined && Date.now() - failedAt < UNPACK_TIMING.automaticPostRetryMs) return
+  let explanation: ReadyUnpackPassageExplanation | null
+  try {
+    explanation = await explainWholeChunk(conversation, chunkId)
+  } catch (error) {
+    failedWholeChunks.set(chunkId.toString(), Date.now())
+    logger.warn(`unpack: no automatic Group Chat post about ${chunkId} in ${conversation._id} for now`, error)
+    return
+  }
+  failedWholeChunks.delete(chunkId.toString())
   if (!explanation) return
   const messageId = stableMessageId('unpackAutomaticGroupChatPost', chunkId)
   let row
@@ -1223,8 +1252,9 @@ async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.Obj
 async function announceAsk(event: UnpackEvent, ask) {
   const counts = await countAskers(ask.conversation, ask.chunkIds)
   for (const { chunkId, count } of counts) {
+    const countEvent: UnpackCountEvent = { chunkId, count }
     runInBackground(
-      websocketGateway.broadcast(ask.conversation.toString(), 'unpack:count', { chunkId, count }, [TRANSCRIPT_CHANNEL]),
+      websocketGateway.broadcast(ask.conversation.toString(), 'unpack:count', countEvent, [TRANSCRIPT_CHANNEL]),
       `announcing the count for ${chunkId} in ${ask.conversation}`
     )
     // At or over, so a later send retries a post that was skipped or failed

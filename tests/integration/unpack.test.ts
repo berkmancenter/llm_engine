@@ -2344,6 +2344,25 @@ describe('counting the people who sent an ask about a chunk', () => {
 
     expect(res.body.askCounts).toEqual([{ chunkId: quoted._id.toString(), count: 0, youAsked: false }])
   })
+
+  it('leaves out an ask whose card is still posting, since posting it can yet fail', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+    let countsWhilePosting
+    jest.spyOn(messageService, 'newMessageHandler').mockImplementationOnce(async () => {
+      countsWhilePosting = (await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)).body.askCounts
+      throw new Error('database down')
+    })
+
+    await send(conversation, selectionIn(quoted), userTwoAccessToken).expect(httpStatus.INTERNAL_SERVER_ERROR)
+    await settleBackgroundUnpacks()
+
+    expect(countsWhilePosting).toEqual([{ chunkId: quoted._id.toString(), count: 2, youAsked: true }])
+    expect(await cardsIn(groupChat)).toHaveLength(0)
+  })
 })
 
 describe('the unpack:count live event', () => {
@@ -2544,6 +2563,62 @@ describe('the automatic Group Chat post once 3 people ask about a chunk', () => 
     await cardFor(conversation, selectionIn(quoted, 'the arguing'))
 
     expect(await cardsIn(groupChat)).toHaveLength(1)
+  })
+
+  it('waits before asking the AI model again when explaining the whole chunk fails', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    mockGetChatPromptResponse
+      .mockResolvedValueOnce(sections)
+      .mockResolvedValueOnce(sections)
+      .mockRejectedValueOnce(new Error('model down'))
+    await threePeopleAsk(conversation, quoted, [
+      selectionIn(quoted),
+      selectionIn(quoted, 'the arguing'),
+      selectionIn(quoted)
+    ])
+    expect(mockGetChatPromptResponse).toHaveBeenCalledTimes(3)
+
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'))
+    expect(mockGetChatPromptResponse).toHaveBeenCalledTimes(3)
+    expect(await cardsIn(groupChat)).toHaveLength(0)
+
+    UNPACK_TIMING.automaticPostRetryMs = 0
+    await cardFor(conversation, selectionIn(quoted), userOneAccessToken)
+    expect(mockGetChatPromptResponse).toHaveBeenCalledTimes(4)
+    expect(await cardsIn(groupChat)).toHaveLength(1)
+  })
+
+  it('posts nothing when the event locks as the third card posts', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+    const post = messageService.newMessageHandler
+    jest.spyOn(messageService, 'newMessageHandler').mockImplementationOnce(async (...args) => {
+      const posted = await post(...args)
+      await Conversation.updateOne({ _id: conversation._id }, { locked: true })
+      return posted
+    })
+    const error = jest.spyOn(logger, 'error')
+
+    await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+
+    expect(await cardsIn(groupChat)).toHaveLength(0)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('posts nothing once the event has ended', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await Conversation.updateOne({ _id: conversation._id }, { active: false, endTime: new Date() })
+
+    await threePeopleAsk(conversation, quoted)
+
+    expect(await cardsIn(groupChat)).toHaveLength(0)
   })
 
   it('posts nothing in an event without Group Chat', async () => {

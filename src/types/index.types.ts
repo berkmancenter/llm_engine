@@ -368,6 +368,8 @@ export interface IUnpackRequest {
   range?: IUnpackStoredRange
   requestMessage?: mongoose.Types.ObjectId
   answerMessage?: mongoose.Types.ObjectId
+  // Set with status `sent` before the card is saved, and removed once it is, so counts skip a post that may yet fail
+  postingCard?: boolean
   createdAt?: Date
 }
 
@@ -405,6 +407,19 @@ export type ReadyUnpackPassageExplanation = IUnpackPassageExplanation &
   UnpackPassageSections & { status: 'ready'; range: IUnpackStoredRange; passage: { start: Date; end: Date } }
 
 // A preview's explanation, as the UnpackPreview schema requires it, whether built from a saved row or a sent card
+export interface UnpackAskerGroup {
+  _id: mongoose.Types.ObjectId
+  users: mongoose.Types.ObjectId[]
+}
+
+export interface UnpackAskCount {
+  chunkId: string
+  count: number
+  youAsked: boolean
+}
+
+export type UnpackCountEvent = Pick<UnpackAskCount, 'chunkId' | 'count'>
+
 export interface UnpackPreviewExplanation {
   range: UnpackRange
   chunkIds: string[]

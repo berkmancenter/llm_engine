@@ -16,7 +16,8 @@ const unpackRequestSchema = new mongoose.Schema<IUnpackRequest>(
     explanation: { type: mongoose.SchemaTypes.ObjectId, ref: 'UnpackPassageExplanation' },
     range: { type: unpackRangeSchema },
     requestMessage: { type: mongoose.SchemaTypes.ObjectId, ref: 'Message' },
-    answerMessage: { type: mongoose.SchemaTypes.ObjectId, ref: 'Message' }
+    answerMessage: { type: mongoose.SchemaTypes.ObjectId, ref: 'Message' },
+    postingCard: { type: Boolean }
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 )
