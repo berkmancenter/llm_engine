@@ -211,6 +211,7 @@ beforeEach(async () => {
   mockGetChatPromptResponse.mockReset()
   mockGetChatPromptResponse.mockResolvedValue(sections)
   jest.spyOn(websocketGateway, 'broadcastNewMessage').mockResolvedValue(undefined)
+  jest.spyOn(websocketGateway, 'broadcast').mockResolvedValue(undefined)
 })
 
 afterEach(async () => {
@@ -1454,19 +1455,20 @@ describe('POST /v1/unpack/:conversationId/send', () => {
   })
 })
 
-describe('POST /v1/unpack/:conversationId/share', () => {
-  async function addPrivateChat(conversation, berkie, user) {
-    const channel = await Channel.create({
-      name: `direct-${user._id}-${berkie._id}`,
-      direct: true,
-      participants: [user._id, berkie._id]
-    })
-    conversation.channels.push(channel)
-    await conversation.save()
-    return channel
-  }
+async function addPrivateChat(conversation, berkie, user) {
+  const channel = await Channel.create({
+    name: `direct-${user._id}-${berkie._id}`,
+    direct: true,
+    participants: [user._id, berkie._id]
+  })
+  conversation.channels.push(channel)
+  await conversation.save()
+  return channel
+}
 
-  const groupChat = { name: 'chat' }
+const groupChat = { name: 'chat' }
+
+describe('POST /v1/unpack/:conversationId/share', () => {
   const alreadyInGroupChat = 'A post about this part of the talk is already in Group Chat.'
 
   // Another ask's Group Chat post record, as a request racing this one would leave it
@@ -2257,6 +2259,333 @@ describe('POST /v1/unpack/:conversationId/share', () => {
     const newChunk = await saveChunk(conversation, 'A brand new point is made here.', 10)
     const newCard = await cardFor(conversation, selectionIn(newChunk, 'brand new'))
     await share(conversation, newCard).expect(httpStatus.ACCEPTED)
+  })
+})
+
+// The three fixture users who can send in a test event: the participant, userOne and userTwo
+async function letEveryoneSend(conversation, berkie) {
+  await addPrivateChat(conversation, berkie, userOne)
+  await addPrivateChat(conversation, berkie, userTwo)
+}
+
+function wholeChunk(chunk) {
+  return {
+    startMessageId: chunk._id.toString(),
+    startOffset: 0,
+    endMessageId: chunk._id.toString(),
+    endOffset: chunk.body.length
+  }
+}
+
+function countEvents() {
+  return jest
+    .mocked(websocketGateway.broadcast)
+    .mock.calls.filter(([, eventName]) => eventName === 'unpack:count')
+    .map(([conversationId, , data, channels]) => ({ conversationId, data, channels }))
+}
+
+describe('counting the people who sent an ask about a chunk', () => {
+  it('counts each person once per chunk, even when they picked different sentences of it, and shows it in the preview', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { before, quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+    await cardFor(conversation, spanning(before, 'sets an', quoted, 'eats the'), userOneAccessToken)
+
+    const res = await preview(conversation, spanning(before, 'sets an', quoted, 'arguing'), userTwoAccessToken).expect(
+      httpStatus.OK
+    )
+
+    expect(res.body.askCounts).toEqual([
+      { chunkId: before._id.toString(), count: 1, youAsked: false },
+      { chunkId: quoted._id.toString(), count: 2, youAsked: false }
+    ])
+  })
+
+  it('tells the participant when their own count is in it, so they can leave themselves out', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+
+    const res = await preview(conversation, selectionIn(quoted, 'the arguing')).expect(httpStatus.OK)
+
+    expect(res.body.askCounts).toEqual([{ chunkId: quoted._id.toString(), count: 1, youAsked: true }])
+  })
+
+  it('includes the counts for a passage the participant already sent', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+    await cardFor(conversation, selectionIn(quoted), userOneAccessToken)
+
+    const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+    expect(res.body.sentToPrivateChat).toBeDefined()
+    expect(res.body.askCounts).toEqual([{ chunkId: quoted._id.toString(), count: 2, youAsked: true }])
+  })
+
+  it('leaves out previews nobody sent and Catch me up asks', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await preview(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken).expect(httpStatus.OK)
+    await UnpackRequest.create({
+      conversation: conversation._id,
+      user: userTwo._id,
+      mode: 'lastMinute',
+      status: 'sent',
+      destinations: ['privateChat'],
+      chunkIds: [quoted._id],
+      quote: quoted.body
+    })
+
+    const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+    expect(res.body.askCounts).toEqual([{ chunkId: quoted._id.toString(), count: 0, youAsked: false }])
+  })
+})
+
+describe('the unpack:count live event', () => {
+  it('tells everyone on the transcript the new count for each chunk once a card posts, and never who asked', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { before, quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted), userOneAccessToken)
+    jest.mocked(websocketGateway.broadcast).mockClear()
+
+    await cardFor(conversation, spanning(before, 'sets an', quoted, 'eats the'))
+
+    expect(countEvents()).toEqual([
+      {
+        conversationId: conversation._id.toString(),
+        data: { chunkId: before._id.toString(), count: 1 },
+        channels: ['transcript']
+      },
+      {
+        conversationId: conversation._id.toString(),
+        data: { chunkId: quoted._id.toString(), count: 2 },
+        channels: ['transcript']
+      }
+    ])
+  })
+
+  it('also announces a send whose explanation was ready from the preview', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+
+    expect(countEvents().map(({ data }) => data)).toEqual([{ chunkId: quoted._id.toString(), count: 1 }])
+  })
+
+  it('announces nothing for a preview', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await settleBackgroundUnpacks()
+
+    expect(countEvents()).toEqual([])
+  })
+})
+
+describe('the automatic Group Chat post once 3 people ask about a chunk', () => {
+  const automaticFooter = "Posted automatically because several people asked about this passage. Their names aren't shown."
+  const wholeQuote = 'Missing it eats the error budget. Then the arguing starts.'
+
+  async function threePeopleAsk(
+    conversation,
+    chunk,
+    selections = [selectionIn(chunk), selectionIn(chunk, 'the arguing'), wholeChunk(chunk)]
+  ) {
+    const tokens = [participantAccessToken, userOneAccessToken, userTwoAccessToken]
+    const cards: string[] = []
+    for (const [i, selection] of selections.entries()) cards.push(await cardFor(conversation, selection, tokens[i]))
+    return cards
+  }
+
+  it('has the assistant post the whole chunk once a third person sends, naming nobody who asked', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await cardFor(conversation, selectionIn(quoted))
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+    expect(await cardsIn(groupChat)).toHaveLength(0)
+
+    await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+
+    const posts = await cardsIn(groupChat)
+    expect(posts).toHaveLength(1)
+    const [post] = posts
+    const assistant = (await Agent.findById(berkie!._id))!
+    expect(post.fromAgent).toBe(true)
+    expect(post.owner!.toString()).toBe(berkie!._id.toString())
+    expect(post.pseudonym).toBe(assistant.pseudonyms[0].pseudonym)
+    expect(post.body).toMatchObject({
+      type: 'unpack_explanation',
+      mode: 'passage',
+      destination: 'groupChat',
+      chunkIds: [quoted._id.toString()],
+      quote: wholeQuote,
+      askCount: 3,
+      footer: automaticFooter,
+      text: expect.stringMatching(new RegExp(`\\n\\n${automaticFooter}$`))
+    })
+    const [row] = await UnpackGroupPost.find()
+    expect(row.toObject()).toMatchObject({ chunkIds: [quoted._id], message: post._id, status: 'posted' })
+    expect(row.ask).toBeUndefined()
+  })
+
+  it('reuses the saved whole-chunk explanation without asking the AI model again', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+
+    await threePeopleAsk(conversation, quoted, [wholeChunk(quoted), wholeChunk(quoted), wholeChunk(quoted)])
+
+    expect(mockGetChatPromptResponse).toHaveBeenCalledTimes(1)
+    expect(await cardsIn(groupChat)).toHaveLength(1)
+  })
+
+  it('writes an explanation of the whole chunk when nobody asked about all of it', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+
+    await threePeopleAsk(conversation, quoted, [
+      selectionIn(quoted),
+      selectionIn(quoted, 'the arguing'),
+      selectionIn(quoted, 'error budget')
+    ])
+
+    expect(await UnpackPassageExplanation.exists({ quote: wholeQuote, status: 'ready' })).toBeTruthy()
+    const [post] = await cardsIn(groupChat)
+    expect(post.body).toMatchObject({ quote: wholeQuote, whatTheyreSaying: sections.whatTheyreSaying })
+  })
+
+  it('posts once when three people send at the same moment', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    const modelAnswers = deferred()
+    mockGetChatPromptResponse.mockImplementation(async () => {
+      await modelAnswers.promise
+      return sections
+    })
+    const sends = await Promise.all([
+      send(conversation, selectionIn(quoted)),
+      send(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken),
+      send(conversation, wholeChunk(quoted), userTwoAccessToken)
+    ])
+    expect(sends.map(({ body }) => body.status)).toEqual(['pending', 'pending', 'pending'])
+
+    modelAnswers.resolve(undefined)
+    await settleBackgroundUnpacks()
+
+    expect(await cardsIn(groupChat)).toHaveLength(1)
+    expect(await UnpackGroupPost.countDocuments()).toBe(1)
+  })
+
+  it("posts nothing when a participant's share already covers the chunk", async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+    await cardFor(conversation, wholeChunk(quoted), userTwoAccessToken)
+
+    const posts = await cardsIn(groupChat)
+    expect(posts).toHaveLength(1)
+    expect(posts[0].fromAgent).toBe(false)
+  })
+
+  it("answers a later share of the chunk with the assistant's post, as already posted", async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    const [cardId] = await threePeopleAsk(conversation, quoted)
+    const [post] = await cardsIn(groupChat)
+
+    const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+
+    expect(res.body).toMatchObject({ status: 'alreadyPosted', messageId: post._id.toString() })
+    expect(await cardsIn(groupChat)).toHaveLength(1)
+  })
+
+  it("leaves every participant's own Group Chat limit untouched", async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { before, quoted } = await seedTranscript(conversation)
+    await threePeopleAsk(conversation, quoted)
+    const otherCard = await cardFor(conversation, selectionIn(before, 'sets an SLO'))
+
+    const res = await share(conversation, otherCard).expect(httpStatus.ACCEPTED)
+
+    expect(res.body.status).toBe('sent')
+  })
+
+  it('waits for the event to start, then posts on the next send', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await Conversation.updateOne(
+      { _id: conversation._id },
+      { scheduledTime: new Date(Date.now() + 10 * 60 * SECOND), preEventMinutes: 30, draft: false }
+    )
+    await threePeopleAsk(conversation, quoted)
+    expect(await cardsIn(groupChat)).toHaveLength(0)
+    await Conversation.updateOne({ _id: conversation._id }, { startTime: new Date() })
+
+    await cardFor(conversation, selectionIn(quoted, 'the arguing'))
+
+    expect(await cardsIn(groupChat)).toHaveLength(1)
+  })
+
+  it('posts nothing in an event without Group Chat', async () => {
+    const { conversation, berkie } = await createEvent()
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await Channel.deleteOne({ name: 'chat' })
+
+    await threePeopleAsk(conversation, quoted)
+
+    expect(await Message.countDocuments({ channels: 'chat' })).toBe(0)
+  })
+
+  describe('when a moderator hides the post', () => {
+    const moderator = async () => (await User.findById(userOne._id))!
+
+    beforeEach(() => {
+      jest.spyOn(websocketGateway, 'broadcastMessagesHidden').mockResolvedValue(undefined)
+      jest.spyOn(websocketGateway, 'broadcastHiddenNotice').mockResolvedValue(undefined)
+    })
+
+    it('blocks every share of the passage and never posts it again, until it is unhidden', async () => {
+      const { conversation, berkie } = await createEvent()
+      await letEveryoneSend(conversation, berkie)
+      const { quoted } = await seedTranscript(conversation)
+      const cards = await threePeopleAsk(conversation, quoted)
+      const [post] = await cardsIn(groupChat)
+
+      await moderationService.hideMessage(post._id.toString(), await moderator())
+
+      for (const cardId of cards) expect((await Message.findById(cardId))!.body).toMatchObject({ sharingDisabled: true })
+      const refused = await share(conversation, cards[0]).expect(httpStatus.CONFLICT)
+      expect(refused.body.reason).toBe('sharingDisabled')
+      await cardFor(conversation, selectionIn(quoted, 'the arguing'))
+      expect(await cardsIn(groupChat)).toHaveLength(1)
+
+      await moderationService.unhideMessage(post._id.toString(), await moderator())
+
+      expect((await Message.findById(cards[0]))!.body).not.toHaveProperty('sharingDisabled')
+      const afterUnhide = await share(conversation, cards[0]).expect(httpStatus.ACCEPTED)
+      expect(afterUnhide.body).toMatchObject({ status: 'alreadyPosted', messageId: post._id.toString() })
+    })
   })
 })
 

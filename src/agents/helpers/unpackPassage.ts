@@ -134,12 +134,13 @@ export function toSharedChatText(
   {
     quote,
     whatTheyreSaying,
-    whyItMatters
-  }: Pick<UnpackPassageSections, 'whatTheyreSaying' | 'whyItMatters'> & { quote: string },
+    whyItMatters,
+    askCount
+  }: Pick<UnpackPassageSections, 'whatTheyreSaying' | 'whyItMatters'> & { quote: string; askCount?: number },
   botName: string
 ): string {
   return [
-    `Sharing this explanation from ${botName}:`,
+    askCount ? `${askCount} people asked ${botName} to unpack this:` : `Sharing this explanation from ${botName}:`,
     `"${shortenQuote(quote)}"`,
     `What they're saying: ${whatTheyreSaying}`,
     `Why it matters here: ${whyItMatters}`

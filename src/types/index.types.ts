@@ -391,8 +391,9 @@ export interface IUnpackPassageExplanation extends Partial<UnpackPassageSections
 export interface IUnpackGroupPost {
   _id: mongoose.Types.ObjectId
   conversation: mongoose.Types.ObjectId
-  // Lets a participant who shares their own card again get their own post back instead of alreadyPosted
-  ask: mongoose.Types.ObjectId
+  // Lets a participant who shares their own card again get their own post back instead of alreadyPosted. The
+  // assistant's own posts have none, since several people's asks led to them
+  ask?: mongoose.Types.ObjectId
   chunkIds: mongoose.Types.ObjectId[]
   message: mongoose.Types.ObjectId
   status: UnpackGroupPostStatus
@@ -435,8 +436,10 @@ export interface UnpackExplanation {
   terms: UnpackTerm[]
   headline?: string
   range?: UnpackRange
-  // Only on Group Chat posts: says who shared it and that the explanation is the assistant's
+  // Only on Group Chat posts: says who shared it, or why the assistant posted it
   footer?: string
+  // Only on the assistant's own Group Chat posts: how many people had asked when it posted
+  askCount?: number
   // Only on Private Chat cards, while a Group Chat post a moderator hid on its own covers part of the passage
   sharingDisabled?: boolean
   // Only on Private Chat cards: the result of the participant's latest share, so it survives a reload
