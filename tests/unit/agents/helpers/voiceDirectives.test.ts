@@ -332,12 +332,37 @@ describe('createVoiceChunkFilter', () => {
 
       expect(spoken).toEqual([veryLong])
     })
+
+    it('strips a Markdown link down to its label, and drops a bare URL entirely', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      filter('See [the transcript](https://example.com/t) for more. Also https://example.com/raw here.')
+
+      expect(spoken.join('')).toBe('See the transcript for more. Also here.')
+      expect(spoken.join('')).not.toMatch(/https?:\/\//)
+    })
+
+    it('emits nothing for a chunk that is only a bare URL', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      filter('https://example.com/only-a-link')
+
+      expect(spoken).toEqual([])
+    })
   })
 })
 
 describe('boundVoiceText', () => {
   it('leaves short text unchanged', () => {
     expect(boundVoiceText('Lunch is at noon.')).toBe('Lunch is at noon.')
+  })
+
+  it('strips a Markdown link down to its label, and drops a bare URL entirely', () => {
+    const result = boundVoiceText('See [the transcript](https://example.com/t) for more. Also https://example.com/raw here.')
+    expect(result).toBe('See the transcript for more. Also here.')
+    expect(result).not.toMatch(/https?:\/\//)
   })
 
   it('bounds a long, unbounded fallback answer to whole sentences within the budget', () => {

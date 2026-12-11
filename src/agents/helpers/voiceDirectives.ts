@@ -183,6 +183,23 @@ function takeWithinBudget(pieces: string[], budget: number): string[] {
 }
 
 /**
+ * Strips link markup before a piece of text is actually spoken. VOICE_OUTPUT_RULES already
+ * tells the model never to put a URL/link in the spoken section, so this is purely a defense
+ * for the degraded paths below: when `</voice>` never appears, they end up speaking from the
+ * unconstrained chat answer instead, which is explicitly allowed to have links. A Markdown
+ * link keeps its label text; a bare URL has no label to fall back to, so it's dropped entirely.
+ */
+// No trim here: callers that stream live rely on a chunk's own leading/trailing whitespace
+// (e.g. a space carried over between two chunks) being preserved verbatim. Callers decide
+// for themselves, via a trimmed truthiness check, whether a cleaned piece is worth forwarding.
+function stripLinksForSpeech(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+}
+
+/**
  * Bounds a complete (already fully-generated, not streamed) piece of voice text to
  * MAX_VOICE_CHARS, keeping only whole sentences — see MAX_VOICE_CHARS' own doc comment for why.
  * Used by the no-tools path's single fallback chunk, which — like the live filter below — can
@@ -193,7 +210,10 @@ export function boundVoiceText(text: string): string {
   const { sentences, remainder } = extractCompleteSentences(text)
   const wholeSentences = remainder.trim() ? [...sentences, remainder.trim()] : sentences
   const pieces = wholeSentences.length > 0 ? wholeSentences : [text]
-  return takeWithinBudget(pieces, MAX_VOICE_CHARS).join(' ')
+  return takeWithinBudget(pieces, MAX_VOICE_CHARS)
+    .map(stripLinksForSpeech)
+    .filter((piece) => piece.trim())
+    .join(' ')
 }
 
 /**
@@ -201,10 +221,10 @@ export function boundVoiceText(text: string): string {
  * spoken-paraphrase section ever reaches it: strips a leading `<voice>` tag from the first
  * chunk if present, forwards text up to `</voice>` (which may land mid-chunk, since sentence
  * boundaries don't know about the marker), then silently discards that chunk's remainder
- * and every chunk after it. If `</voice>` never appears, every chunk is forwarded — up to
- * MAX_VOICE_CHARS, stopping cleanly after a whole sentence rather than indefinitely (the "speak
- * everything" fallback this feature had before now has a floor, not an unbounded reading of
- * the entire eventual chat answer).
+ * and every chunk after it. If `</voice>` never appears, every chunk is forwarded (minus any
+ * link markup, see stripLinksForSpeech) — up to MAX_VOICE_CHARS, stopping cleanly after a whole
+ * sentence rather than indefinitely (the "speak everything" fallback this feature had before now
+ * has a floor, not an unbounded reading of the entire eventual chat answer).
  */
 export function createVoiceChunkFilter(onVoiceChunk: (text: string) => void): (chunk: string) => void {
   let started = false
@@ -212,12 +232,14 @@ export function createVoiceChunkFilter(onVoiceChunk: (text: string) => void): (c
   let forwardedChars = 0
 
   function forward(piece: string) {
-    if (forwardedChars > 0 && forwardedChars + piece.length > MAX_VOICE_CHARS) {
+    const cleaned = stripLinksForSpeech(piece)
+    if (!cleaned.trim()) return
+    if (forwardedChars > 0 && forwardedChars + cleaned.length > MAX_VOICE_CHARS) {
       ended = true
       return
     }
-    onVoiceChunk(piece)
-    forwardedChars += piece.length
+    onVoiceChunk(cleaned)
+    forwardedChars += cleaned.length
   }
 
   return (chunk: string) => {
