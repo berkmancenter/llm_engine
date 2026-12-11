@@ -8,6 +8,8 @@ import { formatTranscript } from './llmInputFormatters.js'
 import PLAIN_LANGUAGE_TERM_RULES from './plainLanguageRules.js'
 import {
   TRANSCRIPT_CHANNEL,
+  UnpackDestination,
+  UnpackExplanation,
   UnpackPassage,
   UnpackPassageSections,
   UnpackRange,
@@ -94,6 +96,37 @@ function shortenQuote(quote: string) {
   const lastSpace = cut.lastIndexOf(' ')
   const kept = lastSpace > 0 ? cut.slice(0, lastSpace) : quote.slice(0, UNPACK_SHARED_QUOTE_MAX_CHARACTERS)
   return `${kept.trimEnd()}...`
+}
+
+// No quotation marks here: the chat formatters quote the whole line, and headlines often contain quotes of their own
+function passageLabel({ headline, quote }: Partial<UnpackExplanation>) {
+  const parts = [headline && `title: ${headline}`, quote && `quote: ${shortenQuote(quote)}`].filter(Boolean)
+  return parts.length > 0 ? `a passage (${parts.join('; ')})` : 'a passage of the talk'
+}
+
+/**
+ * One line standing in for an Unpacker card in an AI model's chat input, without the speaker's name, which the
+ * chat formatters add. `postedIn` is the chat the card was read from, so the wording never depends on the card's own
+ * `destination`. The share is only mentioned when its Group Chat post is in `visibleGroupChatPostIds`, so a post a
+ * moderator hid can't reach the model through the Private Chat card.
+ */
+export function describeUnpackCard(
+  card: Partial<UnpackExplanation>,
+  {
+    postedIn,
+    fromAgent,
+    visibleGroupChatPostIds = new Set()
+  }: { postedIn: UnpackDestination; fromAgent: boolean; visibleGroupChatPostIds?: Set<string> }
+): string {
+  const label = passageLabel(card)
+  if (postedIn === 'groupChat') {
+    return fromAgent ? `posted an explanation of ${label}` : `shared the assistant's explanation of ${label}`
+  }
+  const share = card.groupChatShare
+  const shared = share?.status === 'sent' && visibleGroupChatPostIds.has(share.messageId)
+  return `explained, because the participant asked, ${label}${
+    shared ? ', and the participant shared it to the shared chat' : ''
+  }`
 }
 
 /** A shared card for chat platforms that show plain text only. The platform adds the sharer's name in front. */

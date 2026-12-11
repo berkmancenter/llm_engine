@@ -6,7 +6,8 @@ import {
   ConversationEvent,
   ConversationHistory,
   IChannel,
-  IMessage
+  IMessage,
+  UnpackDestination
 } from '../../types/index.types.js'
 import { QuestionResultSummary, QuestionResults } from './moderatorNotifier.types.js'
 import { defaultLLMModel, defaultLLMPlatform } from '../helpers/getModelChat.js'
@@ -18,8 +19,9 @@ import logger from '../../config/logger.js'
 import access from '../../auth/access.js'
 import { extractMessageText } from '../helpers/slashCommandParser.js'
 import findWarmUpAnswers from '../helpers/warmUpAnswers.js'
-import { findMessages } from '../../utils/messageVisibility.js'
-import { GROUP_CHAT_CHANNELS } from '../helpers/groupChatChannel.js'
+import { filterForAudience, findMessages, hideContextOf } from '../../utils/messageVisibility.js'
+import { GROUP_CHAT_CHANNELS, isGroupChatMessage } from '../helpers/groupChatChannel.js'
+import { describeUnpackCard } from '../helpers/unpackPassage.js'
 
 const SYSTEM_PROMPT = `You are a Moderator Assistant monitoring a live event. Your sole job is to detect moments when the human moderator should be alerted — not to intervene in the public chat yourself.
 
@@ -45,6 +47,13 @@ Escalate when you detect any of the following:
 - Low-confidence patterns with only one or two signals
 - Routine Q&A the speaker is already handling
 - Patterns you have already escalated (see Previous Alerts) unless there are significant new signals or clear evolution
+
+## Explanations from the assistant
+
+Participants can ask the assistant to explain part of the talk in their private messages. They can share that explanation to the shared chat on purpose, and the assistant may post one there itself. Each explanation appears as a one-line note naming the part of the talk it covers.
+- A shared explanation is intentional. It is never an accident, a duplicate post, or flooding. Do not escalate a share on its own.
+- Never recommend limiting, hiding, or turning off shared explanations.
+- Several different participants asking the assistant about the same part of the talk can signal confusion, like any other cluster of questions. Count the participants who asked in their private messages, not the shares, and make any recommendation about the talk's content.
 
 ## Previous Alerts
 
@@ -113,6 +122,24 @@ function getPreviousAlerts(messages, agentName) {
       return insights.map((i) => `[${ts}] ${i.value}`).join('\n')
     })
     .join('\n')
+}
+
+// A shared explanation repeats the Private Chat card word for word, which the model read as accidental or duplicate posting
+function summarizeUnpackCards(postedIn: UnpackDestination, visibleGroupChatPostIds: Set<string> = new Set()) {
+  return (message) => {
+    if (message.bodyType !== 'json' || message.body?.type !== 'unpack_explanation') return message
+    const summary = describeUnpackCard(message.body, { postedIn, fromAgent: message.fromAgent, visibleGroupChatPostIds })
+    return { ...message, bodyType: 'text', body: summary }
+  }
+}
+
+// Every Group Chat post the model may read, not only the last 100, so a share that scrolled out of the history still counts
+function findVisibleGroupChatPostIds(messages): Set<string> {
+  return new Set(
+    filterForAudience(messages, 'model', hideContextOf(messages))
+      .filter((message) => isGroupChatMessage(message.channels))
+      .map((message) => message._id.toString())
+  )
 }
 
 const WARM_UP_THEMES_SCHEMA = z.object({
@@ -330,11 +357,13 @@ ${results.map((r) => `* ${r.label}: ${r.count}`).join('\n')}`
 
     const isModCommand = (msg) => msg.bodyType === 'json' && msg.body?.command === 'mod'
 
-    const sharedChatHistory = getConversationHistory(this.conversation.messages, {
-      count: 100,
-      channels: GROUP_CHAT_CHANNELS,
-      endTime: conversationHistory.end
-    })
+    const sharedChatHistory = getConversationHistory(
+      this.conversation.messages,
+      { count: 100, channels: GROUP_CHAT_CHANNELS, endTime: conversationHistory.end },
+      null,
+      null,
+      summarizeUnpackCards('groupChat')
+    )
 
     const privateHistory = getConversationHistory(
       this.conversation.messages,
@@ -344,7 +373,8 @@ ${results.map((r) => `* ${r.label}: ${r.count}`).join('\n')}`
         endTime: conversationHistory.end
       },
       null,
-      this.conversation.channels.filter((c: IChannel) => c.direct).map((c: IChannel) => c.name)
+      this.conversation.channels.filter((c: IChannel) => c.direct).map((c: IChannel) => c.name),
+      summarizeUnpackCards('privateChat', findVisibleGroupChatPostIds(this.conversation.messages))
     )
     privateHistory.messages = privateHistory.messages.filter((msg) => !isModCommand(msg))
 

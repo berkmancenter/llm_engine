@@ -20,6 +20,7 @@ jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
 
 const {
   buildPassage,
+  describeUnpackCard,
   explainPassage,
   getPassageContext,
   toSharedChatText,
@@ -405,5 +406,98 @@ describe('toSharedChatText', () => {
     const quote = 'a'.repeat(UNPACK_SHARED_QUOTE_MAX_CHARACTERS)
 
     expect(toSharedChatText({ ...card, quote }, 'Sage')).toContain(`"${quote}"`)
+  })
+})
+
+describe('describeUnpackCard', () => {
+  const headline = 'What the speaker meant by "error budget"'
+  const quote = 'Missing it eats the error budget.'
+  const label = `a passage (title: ${headline}; quote: ${quote})`
+  const groupChatPostId = new mongoose.Types.ObjectId().toString()
+  const privateCard = { destination: 'privateChat' as const, headline, quote }
+  const groupChatCard = { destination: 'groupChat' as const, headline, quote }
+  const inGroupChat = { postedIn: 'groupChat' as const }
+  const inPrivateChat = { postedIn: 'privateChat' as const }
+
+  it("says a participant's Group Chat post shared the assistant's explanation", () => {
+    expect(describeUnpackCard(groupChatCard, { ...inGroupChat, fromAgent: false })).toBe(
+      `shared the assistant's explanation of ${label}`
+    )
+  })
+
+  it("says the assistant's own Group Chat post was posted by it", () => {
+    expect(describeUnpackCard(groupChatCard, { ...inGroupChat, fromAgent: true })).toBe(`posted an explanation of ${label}`)
+  })
+
+  it('says a Private Chat card answers the participant', () => {
+    expect(describeUnpackCard(privateCard, { ...inPrivateChat, fromAgent: true })).toBe(
+      `explained, because the participant asked, ${label}`
+    )
+  })
+
+  it('describes a card by the chat it was posted in when the card has no destination', () => {
+    expect(describeUnpackCard({ headline, quote }, { ...inGroupChat, fromAgent: false })).toBe(
+      `shared the assistant's explanation of ${label}`
+    )
+  })
+
+  it('adds no quotation marks of its own, so the chat formatter can quote the line', () => {
+    expect(
+      describeUnpackCard({ ...privateCard, headline: 'Plain headline' }, { ...inPrivateChat, fromAgent: true })
+    ).not.toContain('"')
+  })
+
+  it('notes a Private Chat card the participant shared when its Group Chat post is visible', () => {
+    const card = { ...privateCard, groupChatShare: { status: 'sent' as const, messageId: groupChatPostId } }
+
+    expect(
+      describeUnpackCard(card, { ...inPrivateChat, fromAgent: true, visibleGroupChatPostIds: new Set([groupChatPostId]) })
+    ).toBe(`explained, because the participant asked, ${label}, and the participant shared it to the shared chat`)
+  })
+
+  it('leaves out the share when the Group Chat post is not visible', () => {
+    const card = { ...privateCard, groupChatShare: { status: 'sent' as const, messageId: groupChatPostId } }
+
+    expect(
+      describeUnpackCard(card, { ...inPrivateChat, fromAgent: true, visibleGroupChatPostIds: new Set() })
+    ).not.toContain('shared')
+    expect(describeUnpackCard(card, { ...inPrivateChat, fromAgent: true })).not.toContain('shared')
+  })
+
+  it('leaves out a share that posted nothing because the passage was already in Group Chat', () => {
+    const card = {
+      ...privateCard,
+      groupChatShare: { status: 'alreadyPosted' as const, messageId: groupChatPostId, text: 'Already there.' }
+    }
+
+    expect(
+      describeUnpackCard(card, { ...inPrivateChat, fromAgent: true, visibleGroupChatPostIds: new Set([groupChatPostId]) })
+    ).not.toContain('shared')
+  })
+
+  it('names the passage by its quote alone when the card has no headline', () => {
+    expect(describeUnpackCard({ ...privateCard, headline: undefined }, { ...inPrivateChat, fromAgent: true })).toBe(
+      `explained, because the participant asked, a passage (quote: ${quote})`
+    )
+  })
+
+  it('names the passage by its headline alone when the card has no quote', () => {
+    expect(describeUnpackCard({ ...privateCard, quote: undefined }, { ...inPrivateChat, fromAgent: true })).toBe(
+      `explained, because the participant asked, a passage (title: ${headline})`
+    )
+  })
+
+  it('shortens a long quote', () => {
+    const longQuote = 'reliability '.repeat(40).trim()
+
+    const line = describeUnpackCard({ ...privateCard, quote: longQuote }, { ...inPrivateChat, fromAgent: true })
+
+    expect(line).toMatch(/; quote: (reliability )+reliability\.\.\.\)$/)
+  })
+
+  it('falls back to a generic label when the card has neither headline nor quote', () => {
+    expect(describeUnpackCard({}, { ...inPrivateChat, fromAgent: true })).toBe(
+      'explained, because the participant asked, a passage of the talk'
+    )
   })
 })
