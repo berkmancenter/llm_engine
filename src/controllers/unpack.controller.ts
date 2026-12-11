@@ -1,5 +1,6 @@
 import httpStatus from 'http-status'
 import catchAsync from '../utils/catchAsync.js'
+import parseChannelParams from '../utils/channelParams.js'
 import { unpackService } from '../services/index.js'
 
 const previewPassage = catchAsync(async (req, res) => {
@@ -29,4 +30,9 @@ const sharePassage = catchAsync(async (req, res) => {
   res.status(httpStatus.ACCEPTED).send(result)
 })
 
-export { previewPassage, sendPassage, sharePassage }
+const listAskedPassages = catchAsync(async (req, res) => {
+  const result = await unpackService.listAskedPassages(req.params.conversationId, parseChannelParams(req.query.channel))
+  res.status(httpStatus.OK).send(result)
+})
+
+export { previewPassage, sendPassage, sharePassage, listAskedPassages }

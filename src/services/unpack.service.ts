@@ -8,7 +8,7 @@ import { Channel, Conversation, Message, UnpackGroupPost, UnpackPassageExplanati
 import ApiError from '../utils/ApiError.js'
 import assertMembership from '../utils/assertMembership.js'
 import authChannels, { assertChannelPasscode } from '../utils/authChannels.js'
-import { findMessages, loadHideContext } from '../utils/messageVisibility.js'
+import { findMessages, isMessageHidden, loadHideContext } from '../utils/messageVisibility.js'
 import sleep from '../utils/sleep.js'
 import { getBedrockChat, resolveBedrockModel } from '../agents/helpers/getModelChat.js'
 import transcript from '../agents/helpers/transcript.js'
@@ -33,15 +33,20 @@ import messageService, { agentResponseToMessageData } from './message.service.js
 import { resolveDisplayName } from './user.service.js'
 import websocketGateway from '../websockets/websocketGateway.js'
 import {
+  ChannelCredential,
   CHAT_CHANNEL,
   IUnpackPassageExplanation,
+  MODERATOR_CHANNEL,
   ReadyUnpackPassageExplanation,
   UnpackAskCount,
+  UnpackAskedPassage,
   UnpackAskerGroup,
   UnpackCountEvent,
   UnpackDestination,
   UnpackEvent,
   UnpackExplanation,
+  UnpackGroupChatStatus,
+  UnpackGroupPostEvent,
   UnpackPassage,
   UnpackPreviewExplanation,
   UnpackRange,
@@ -284,25 +289,22 @@ async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passa
   return { ask, card, explanation: cardToPreview({ ...body, headline, range }) }
 }
 
-/**
- * How many different people sent an ask touching each chunk, and whether `userId` is one of them. Catch me up asks
- * are left out: nobody picked those passages.
- */
+/** The asks that count toward a chunk's askers. Catch me up asks are left out: nobody picked those passages. */
+const countedAsks = (conversationId: mongoose.Types.ObjectId) => ({
+  conversation: conversationId,
+  mode: 'passage',
+  status: 'sent',
+  postingCard: { $ne: true }
+})
+
+/** How many different people sent an ask touching each chunk, and whether `userId` is one of them. */
 async function countAskers(
   conversationId: mongoose.Types.ObjectId,
   chunkIds: mongoose.Types.ObjectId[],
   userId?: mongoose.Types.ObjectId
 ): Promise<UnpackAskCount[]> {
   const groups: UnpackAskerGroup[] = await UnpackRequest.aggregate([
-    {
-      $match: {
-        conversation: conversationId,
-        mode: 'passage',
-        status: 'sent',
-        postingCard: { $ne: true },
-        chunkIds: { $in: chunkIds }
-      }
-    },
+    { $match: { ...countedAsks(conversationId), chunkIds: { $in: chunkIds } } },
     { $unwind: '$chunkIds' },
     { $match: { chunkIds: { $in: chunkIds } } },
     { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } }
@@ -932,6 +934,60 @@ function findSingleHiddenGroupPosts(conversationId: mongoose.Types.ObjectId | st
 }
 
 /**
+ * For each chunk an Unpacker post in Group Chat covers: `posted` when any such post is visible, `hidden` when a
+ * moderator hid every one of them, on its own or by hiding its author. Chunks no post covers are left out.
+ */
+async function groupChatStatuses(conversationId: mongoose.Types.ObjectId | string, chunkIds: string[]) {
+  const [posts, hideContext] = await Promise.all([
+    findMessages(
+      conversationId,
+      'admin',
+      {
+        bodyType: 'json',
+        'body.type': 'unpack_explanation',
+        'body.destination': 'groupChat',
+        'body.chunkIds': { $in: chunkIds }
+      },
+      { select: 'owner parentMessage hiddenByAdmin channels body.chunkIds', lean: true }
+    ),
+    loadHideContext(conversationId)
+  ])
+  const statuses = new Map<string, UnpackGroupChatStatus>()
+  for (const post of posts) {
+    const status = isMessageHidden(post, hideContext) ? 'hidden' : 'posted'
+    for (const chunkId of post.body.chunkIds) {
+      if (chunkIds.includes(chunkId) && statuses.get(chunkId) !== 'posted') statuses.set(chunkId, status)
+    }
+  }
+  return statuses
+}
+
+async function announceGroupChatStatuses(conversationId: mongoose.Types.ObjectId | string, chunkIds: string[]) {
+  const statuses = await groupChatStatuses(conversationId, chunkIds)
+  for (const chunkId of chunkIds) {
+    const status = statuses.get(chunkId)
+    if (!status) continue
+    const event: UnpackGroupPostEvent = { chunkId, status }
+    runInBackground(
+      websocketGateway.broadcast(conversationId.toString(), 'unpack:groupPost', event, [MODERATOR_CHANNEL]),
+      `announcing the Group Chat status of ${chunkId} in ${conversationId}`
+    )
+  }
+}
+
+/** Tells the moderator channel the new Group Chat status of every chunk the Unpacker posts among `messageIds` cover. */
+async function announceGroupPostVisibility(conversationId: mongoose.Types.ObjectId | string, messageIds: string[]) {
+  const posts: { body: UnpackExplanation }[] = await findMessages(
+    conversationId,
+    'admin',
+    { _id: { $in: messageIds }, bodyType: 'json', 'body.type': 'unpack_explanation', 'body.destination': 'groupChat' },
+    { select: 'body.chunkIds', lean: true }
+  )
+  if (posts.length === 0) return
+  await announceGroupChatStatuses(conversationId, [...new Set(posts.flatMap(({ body }) => body.chunkIds))])
+}
+
+/**
  * Whether a participant's card overlaps someone else's post hidden on its own. Their own hidden posts don't count:
  * they still see those posts, so a mark or refusal would tell them a post was hidden.
  */
@@ -1078,6 +1134,7 @@ async function postGroupCard(
     if (!chunksSaved) throw transcriptGone()
     return false
   }
+  runInBackground(announceGroupChatStatuses(conversationId, card.chunkIds), `announcing Group Chat post ${messageId}`)
   return true
 }
 
@@ -1316,4 +1373,67 @@ const sharePassage = async (
   return result
 }
 
-export default { previewPassage, sendPassage, sharePassage, finishPendingAsk, refreshSharingDisabled }
+const UNPACK_MODERATOR_LIST_ASKERS = 2
+
+// One wording for a missing event, a missing moderator channel and a wrong passcode, so nobody can probe for events
+const moderatorPasscodeRequired = () =>
+  unpackError(
+    httpStatus.FORBIDDEN,
+    'moderatorPasscodeRequired',
+    "You need this event's moderator link to see which passages people asked about."
+  )
+
+/**
+ * The transcript chunks 2 or more people sent an ask about, most asked first, then most recent. Counts only: it
+ * never says who asked. Moderators reach an event as ordinary participants, so the moderator passcode is the check.
+ */
+const listAskedPassages = async (
+  conversationId: string,
+  channels: ChannelCredential[]
+): Promise<{ passages: UnpackAskedPassage[] }> => {
+  const conversation = await Conversation.findById(conversationId).select('channels features').populate('channels')
+  const moderatorChannel = conversation?.channels.find(({ name }) => name === MODERATOR_CHANNEL)
+  const presented = channels.find(({ name }) => name === MODERATOR_CHANNEL)
+  if (!conversation || !moderatorChannel?.passcode || presented?.passcode !== moderatorChannel.passcode) {
+    throw moderatorPasscodeRequired()
+  }
+  if (!isUnpackerEnabled(conversation)) return { passages: [] }
+  const groups: { _id: mongoose.Types.ObjectId; count: number }[] = await UnpackRequest.aggregate([
+    { $match: countedAsks(conversation._id) },
+    { $unwind: '$chunkIds' },
+    { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } },
+    { $project: { count: { $size: '$users' } } },
+    { $match: { count: { $gte: UNPACK_MODERATOR_LIST_ASKERS } } }
+  ])
+  if (groups.length === 0) return { passages: [] }
+  const chunks: UnpackTranscriptChunk[] = await findMessages(
+    conversation._id,
+    'model',
+    { _id: { $in: groups.map(({ _id }) => _id) }, ...TRANSCRIPT_TEXT_CHUNKS },
+    { select: 'body createdAt', lean: true }
+  )
+  const statuses = await groupChatStatuses(
+    conversation._id,
+    chunks.map(({ _id }) => _id.toString())
+  )
+  const countOf = new Map(groups.map(({ _id, count }) => [_id.toString(), count]))
+  const passages = chunks.map(({ _id, body, createdAt }) => ({
+    chunkId: _id.toString(),
+    createdAt: createdAt.toISOString(),
+    text: body,
+    count: countOf.get(_id.toString())!,
+    groupChat: statuses.get(_id.toString()) ?? null
+  }))
+  passages.sort((a, b) => b.count - a.count || b.createdAt.localeCompare(a.createdAt))
+  return { passages }
+}
+
+export default {
+  previewPassage,
+  sendPassage,
+  sharePassage,
+  listAskedPassages,
+  finishPendingAsk,
+  refreshSharingDisabled,
+  announceGroupPostVisibility
+}
