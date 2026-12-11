@@ -74,6 +74,13 @@ describe('brkMnUrlShortener', () => {
     expect(await brkMnUrlShortener.createShortLink('https://example.org/x', 'spring-report')).toBeNull()
   })
 
+  test('resolves null rather than passing through a non-https short_url (e.g. a javascript: URL)', async () => {
+    // eslint-disable-next-line no-script-url -- the exact malicious value this test guards against
+    const body = { url: { ...successBody.url, short_url: 'javascript:alert(1)' } }
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }))
+    expect(await brkMnUrlShortener.createShortLink('https://example.org/x', 'spring-report')).toBeNull()
+  })
+
   test('resolves null on malformed JSON instead of throwing', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not json', { status: 200 }))
     expect(await brkMnUrlShortener.createShortLink('https://example.org/x', 'spring-report')).toBeNull()

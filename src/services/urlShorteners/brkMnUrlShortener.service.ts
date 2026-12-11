@@ -7,6 +7,17 @@ interface BrkMnUrlResponse {
   url?: { short_url?: string }
 }
 
+/* short_url goes straight into an <a href> in the organizer email and into the Zoom chat, so a
+   misconfigured or compromised brk.mn returning a non-https value (e.g. a javascript: URL) must
+   not be passed through as if it were a safe link. */
+const isHttpsUrl = (value: string | undefined): value is string => {
+  try {
+    return new URL(value ?? '').protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /**
  * Creates a brk.mn short link for `url` under the custom code `shortened` (e.g. a conversation's
  * slug plus a link key, so each event's participant/moderator/presentation link gets its own
@@ -32,11 +43,12 @@ const createShortLink = async (url: string, shortened: string): Promise<string |
       return null
     }
     const body = (await response.json()) as BrkMnUrlResponse
-    if (!body.url?.short_url) {
+    const shortUrl = body.url?.short_url
+    if (!isHttpsUrl(shortUrl)) {
       logger.warn(`brk.mn: unexpected response shape shortening '${shortened}'`)
       return null
     }
-    return body.url.short_url
+    return shortUrl
   } catch (err) {
     logger.warn(`brk.mn: failed to shorten '${shortened}': ${err instanceof Error ? err.message : String(err)}`)
     return null
