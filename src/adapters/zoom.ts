@@ -388,7 +388,8 @@ export default {
           logger.info(`Poll message not sent to Zoom: conversation does not have nextspace platform`)
           return
         }
-        const pollUrl = this.conversation.eventLinks?.nextspace?.participant?.url
+        const participantLink = this.conversation.eventLinks?.nextspace?.participant
+        const pollUrl = participantLink?.shortUrl ?? participantLink?.url
         if (!pollUrl) {
           logger.warn(`Poll message not sent to Zoom: no stored participant link for this conversation`)
           return

@@ -1,5 +1,7 @@
 import mongoose from 'mongoose'
+import crypto from 'crypto'
 import httpStatus from 'http-status'
+import config from '../../config/config.js'
 import { Conversation, Topic, Follower, Message, Channel, Agent, ConversationMembership } from '../../models/index.js'
 import updateDocument from '../../utils/updateDocument.js'
 import ApiError from '../../utils/ApiError.js'
@@ -16,6 +18,7 @@ import { getConversationType } from '../../conversations/index.js'
 import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
+import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
 import resolveConversationType from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
@@ -45,14 +48,61 @@ export { updateTranscriptStatus }
 const returnFields =
   'name slug locked owner createdAt active draft conversationType platforms eventLinks scheduledTime scheduledEndTime preEventMinutes startTime endTime description moderators presenters transcript properties features autoStop'
 
+const LINK_SUFFIX_LENGTH = 6
+function linkSecuritySuffix(url: string): string {
+  return crypto.createHash('sha256').update(url).digest('hex').slice(0, LINK_SUFFIX_LENGTH)
+}
+
+/* Each link's short code is '<conversation slug>-<link key>-<suffix>' (e.g.
+   'spring-report-moderator-a1b2c3'), scoped per platform+key so the links on one conversation
+   never collide with each other — except 'participant', which omits the key (e.g.
+   'spring-report-a1b2c3') since it's the default/most-shared link and doesn't need a label to be
+   understood. Every key, participant included, still gets the security suffix — see
+   linkSecuritySuffix. The long url is stable across updates (derived from the conversation id +
+   channel passcodes, neither of which change on edit), so a previously-shortened link is reused
+   as-is rather than re-requested — and since the suffix is derived from that same url, any change
+   to the url (a passcode rotation, say) changes the suffix too and correctly forces a new short
+   link instead of silently reusing a stale one. A renamed conversation changes its slug, so its
+   code no longer matches any previous short link and a new one is created instead of reusing the
+   (now differently-coded) old one. */
+async function shortenLinks(
+  conversationSlug: string,
+  links: Record<string, EventLink>,
+  previousLinks: Record<string, EventLink> | undefined
+): Promise<Record<string, EventLink>> {
+  const entries = await Promise.all(
+    Object.entries(links).map(async ([key, link]) => {
+      const suffix = linkSecuritySuffix(link.url)
+      const shortened = key === 'participant' ? `${conversationSlug}-${suffix}` : `${conversationSlug}-${key}-${suffix}`
+      const previous = previousLinks?.[key]
+      if (previous?.url === link.url && previous.shortUrl?.split('/').pop() === shortened) {
+        return [key, { ...link, shortUrl: previous.shortUrl }] as const
+      }
+      const shortUrl = await brkMnUrlShortener.createShortLink(link.url, shortened)
+      return [key, { ...link, ...(shortUrl && { shortUrl }) }] as const
+    })
+  )
+  return Object.fromEntries(entries)
+}
+
 /* Platform-agnostic: for each platform present on the conversation, ask it for links and store
    whatever it returns under its own name. No knowledge here of why a platform did or didn't
-   return anything (see each Platform's own buildEventLinks for that), only whether it did. */
+   return anything (see each Platform's own buildEventLinks for that), only whether it did.
+   Callers must save() a renamed conversation before calling this: conversation.slug isn't
+   recomputed until the model's pre('validate') hook runs, so calling this on a dirty, unsaved
+   rename would still read the pre-rename slug. */
 async function buildEventLinksForConversation(conversation): Promise<Record<string, Record<string, EventLink>> | undefined> {
   const result: Record<string, Record<string, EventLink>> = {}
+  const slug = conversation.slug.toLowerCase()
+  // No shortener configured: store the long urls as-is, rather than calling shortenLinks only for
+  // it to resolve every link's createShortLink call to null anyway.
+  const shorteningConfigured = Boolean(config.brkMnUrlShortener.apiUrl && config.brkMnUrlShortener.apiToken)
   for (const platformName of conversation.platforms ?? []) {
     const links = platformRegistry[platformName]?.buildEventLinks?.(conversation)
-    if (links) result[platformName] = links
+    if (!links) continue
+    result[platformName] = shorteningConfigured
+      ? await shortenLinks(slug, links, conversation.eventLinks?.[platformName])
+      : links
   }
   return Object.keys(result).length > 0 ? result : undefined
 }
@@ -643,9 +693,16 @@ const updateConversation = async (conversationBody, user) => {
 
   conversationDoc!.draft = isConversationDraft(conversationDoc!)
 
-  /* Rebuilt on every update, not just when platforms/channels look like they changed: cheap today
-     (pure string building), and unconditional is simpler and safer than enumerating every field
-     that could affect a platform's links. Set (not conditionally skipped) even when undefined, so
+  // Saved before building eventLinks (rather than deriving the slug ourselves a second time) so a
+  // renamed conversation's slug is already recomputed by the model's pre('validate') hook by the
+  // time buildEventLinksForConversation reads it.
+  await conversationDoc!.save()
+
+  /* Rebuilt on every update, not just when platforms/channels look like they changed: unconditional
+     is simpler and safer than enumerating every field that could affect a platform's links, and
+     it's still cheap in the common case — shortenLinks reuses a previously-shortened link as-is
+     unless the long url or the slug actually changed, so an unrelated edit costs no network call,
+     only a rename or platform change does. Set (not conditionally skipped) even when undefined, so
      removing the last link-having platform actually clears a previously-stored value instead of
      leaving it stale. */
   conversationDoc!.eventLinks = await buildEventLinksForConversation(conversationDoc!)

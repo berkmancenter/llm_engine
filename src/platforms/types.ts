@@ -10,6 +10,7 @@ export interface LinkableConversation {
 
 export interface EventLink {
   url: string
+  shortUrl?: string
   label: string
   description?: string
 }

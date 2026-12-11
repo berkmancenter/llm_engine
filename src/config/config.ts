@@ -143,6 +143,14 @@ const envVarsSchema = Joi.object()
       'Base URL of the NextSpace frontend; builds links for ' +
         'a scheduled event (src/platforms/nextspace.ts). Unset: no NextSpace event links are built.'
     ),
+    BRKMN_URL_SHORTENER_API_URL: Joi.string()
+      .uri({ scheme: ['https'] })
+      .description(
+        'Base URL of the in-house brk.mn link-shortening API. Unset disables shortening entirely: ' +
+          'eventLinks stores the long URLs instead of short ones. https only — every create/update ' +
+          'sends the bearer token to this URL.'
+      ),
+    BRKMN_URL_SHORTENER_API_TOKEN: Joi.string().description('Bearer token for the brk.mn link-shortening API'),
     INVITE_PATH: Joi.string()
       .default('/invite')
       .description(
@@ -397,6 +405,10 @@ const config = {
   transcriptRetentionPeriod: envVars.TRANSCRIPT_RETENTION_PERIOD,
   adminAppHost: envVars.ADMIN_APP_HOST,
   nextspaceUrl: envVars.NEXTSPACE_URL,
+  brkMnUrlShortener: {
+    apiUrl: envVars.BRKMN_URL_SHORTENER_API_URL,
+    apiToken: envVars.BRKMN_URL_SHORTENER_API_TOKEN
+  },
   /* Path appended to adminAppHost. */
   invitePath: envVars.INVITE_PATH,
   trulyRandomPseudonyms: envVars.TRULY_RANDOM_PSEUDONYMS,

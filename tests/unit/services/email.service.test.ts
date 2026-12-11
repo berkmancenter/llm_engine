@@ -483,6 +483,16 @@ describe('email.service', () => {
       expect(msg.HtmlBody).toContain(links.participant.url)
     })
 
+    it('uses the shortUrl instead of the long url for a link that has one', async () => {
+      const withShortUrl = { participant: { ...links.participant, shortUrl: 'https://brk.mn/spring-report' } }
+      await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', conversation, withShortUrl)
+
+      const msg = sentMessage()
+      expect(msg.TextBody).toContain('https://brk.mn/spring-report')
+      expect(msg.TextBody).not.toContain(links.participant.url)
+      expect(msg.HtmlBody).toContain(`<a href="https://brk.mn/spring-report">https://brk.mn/spring-report</a>`)
+    })
+
     it('omits the moderator link entirely when it is absent from the given links', async () => {
       const withoutModerator = { participant: links.participant, presentation: links.presentation }
       await emailService.sendOnDemandEventEmail('organizer@cyber.harvard.edu', conversation, withoutModerator)

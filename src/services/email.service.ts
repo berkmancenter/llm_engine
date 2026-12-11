@@ -292,13 +292,13 @@ const sendOnDemandEventEmail = async (to, conversation, links: Record<string, Ev
     : `${botName} is joining your Zoom meeting now.`
 
   const linksText = Object.values(links)
-    .map((link) => `${link.label}${link.description ? ` (${link.description})` : ''}: ${link.url}\n`)
+    .map((link) => `${link.label}${link.description ? ` (${link.description})` : ''}: ${link.shortUrl ?? link.url}\n`)
     .join('')
   const linksHtml = Object.values(links)
-    .map(
-      (link) =>
-        `<p>${link.label}${link.description ? ` (${link.description})` : ''}: <a href="${link.url}">${link.url}</a></p>`
-    )
+    .map((link) => {
+      const href = link.shortUrl ?? link.url
+      return `<p>${link.label}${link.description ? ` (${link.description})` : ''}: <a href="${href}">${href}</a></p>`
+    })
     .join('\n')
 
   const text = `Hello,

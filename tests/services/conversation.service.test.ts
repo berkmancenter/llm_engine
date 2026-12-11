@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import crypto from 'crypto'
 import httpStatus from 'http-status'
 import setupIntTest from '../utils/setupIntTest.js'
 import { insertUsers, registeredUser } from '../fixtures/user.fixture.js'
@@ -22,10 +23,15 @@ import agentDispatcher from '../../src/jobs/agentDispatcher.js'
 import userService from '../../src/services/user.service.js'
 import analyticsSources from '../../src/services/analyticsSources/index.js'
 import nextspace from '../../src/platforms/nextspace.js'
+import brkMnUrlShortener from '../../src/services/urlShorteners/brkMnUrlShortener.service.js'
 
 jest.mock('agenda')
 setupIntTest()
 const topicOne = newPublicTopic()
+
+// Mirrors conversation.service/index.ts's linkSecuritySuffix, so expectations don't hardcode a
+// magic hash value tied to one specific algorithm choice.
+const linkSuffix = (url: string) => crypto.createHash('sha256').update(url).digest('hex').slice(0, 6)
 
 const mockEvaluate = jest.fn()
 const mockRespond = jest.fn()
@@ -1150,6 +1156,58 @@ describe('Conversation service methods', () => {
 
       expect(conversation.eventLinks).toEqual({ nextspace: links })
     })
+
+    describe('shortening', () => {
+      const originalApiUrl = config.brkMnUrlShortener.apiUrl
+      const originalApiToken = config.brkMnUrlShortener.apiToken
+
+      beforeEach(() => {
+        config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+        config.brkMnUrlShortener.apiToken = 'test-token'
+      })
+
+      afterEach(() => {
+        config.brkMnUrlShortener.apiUrl = originalApiUrl
+        config.brkMnUrlShortener.apiToken = originalApiToken
+      })
+
+      test('shortens moderator under <slug>-<key>-<security suffix>; participant drops the key but keeps the suffix', async () => {
+        const links = {
+          participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' },
+          moderator: { url: 'https://nextspace.example.com/moderator/?x', label: 'Moderator link' }
+        }
+        jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+        const shortenSpy = jest
+          .spyOn(brkMnUrlShortener, 'createShortLink')
+          .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
+
+        const conversation = await conversationService.createConversation(
+          { ...baseParams(), name: 'Spring Report', platforms: ['nextspace'] },
+          registeredUser
+        )
+
+        const participantCode = `spring-report-${linkSuffix(links.participant.url)}`
+        const moderatorCode = `spring-report-moderator-${linkSuffix(links.moderator.url)}`
+        expect(conversation.eventLinks!.nextspace!.participant.shortUrl).toBe(`https://brk.mn/${participantCode}`)
+        expect(conversation.eventLinks!.nextspace!.moderator.shortUrl).toBe(`https://brk.mn/${moderatorCode}`)
+        expect(shortenSpy).toHaveBeenCalledWith(links.participant.url, participantCode)
+        expect(shortenSpy).toHaveBeenCalledWith(links.moderator.url, moderatorCode)
+      })
+
+      test('falls back to just the long url, with no shortUrl, when shortening fails', async () => {
+        const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+        jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+        jest.spyOn(brkMnUrlShortener, 'createShortLink').mockResolvedValue(null)
+
+        const conversation = await conversationService.createConversation(
+          { ...baseParams(), platforms: ['nextspace'] },
+          registeredUser
+        )
+
+        expect(conversation.eventLinks).toEqual({ nextspace: links })
+        expect(conversation.eventLinks!.nextspace!.participant.shortUrl).toBeUndefined()
+      })
+    })
   })
 
   describe('createConversation() draft status', () => {
@@ -1941,6 +1999,65 @@ describe('Conversation service methods', () => {
         const participantUrl = result!.eventLinks?.nextspace?.participant?.url
         expect(participantUrl).toContain('channel=transcript%2C')
         expect(result!.eventLinks?.nextspace?.moderator?.url).toContain('channel=moderator%2C')
+      })
+
+      describe('shortening', () => {
+        const originalApiUrl = config.brkMnUrlShortener.apiUrl
+        const originalApiToken = config.brkMnUrlShortener.apiToken
+
+        beforeEach(() => {
+          config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+          config.brkMnUrlShortener.apiToken = 'test-token'
+          jest
+            .spyOn(brkMnUrlShortener, 'createShortLink')
+            .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
+        })
+
+        afterEach(() => {
+          config.brkMnUrlShortener.apiUrl = originalApiUrl
+          config.brkMnUrlShortener.apiToken = originalApiToken
+        })
+
+        test('reuses a previously-shortened link on an unrelated update, without calling the shortener again', async () => {
+          const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+          jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+          const participantCode = `original-name-${linkSuffix(links.participant.url)}`
+
+          const first = await conversationService.updateConversation(
+            { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+            registeredUser
+          )
+          expect(first!.eventLinks!.nextspace!.participant.shortUrl).toBe(`https://brk.mn/${participantCode}`)
+
+          const shortenSpy = jest.spyOn(brkMnUrlShortener, 'createShortLink')
+          shortenSpy.mockClear()
+
+          const second = await conversationService.updateConversation(
+            { id: conversation._id.toString(), description: 'Updated description' },
+            registeredUser
+          )
+
+          expect(second!.eventLinks!.nextspace!.participant.shortUrl).toBe(`https://brk.mn/${participantCode}`)
+          expect(shortenSpy).not.toHaveBeenCalled()
+        })
+
+        test('shortens again under the new slug when the conversation is renamed', async () => {
+          const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+          jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+
+          await conversationService.updateConversation(
+            { id: conversation._id.toString(), platforms: ['zoom', 'nextspace'] },
+            registeredUser
+          )
+
+          const renamed = await conversationService.updateConversation(
+            { id: conversation._id.toString(), name: 'Totally New Name' },
+            registeredUser
+          )
+
+          const participantCode = `totally-new-name-${linkSuffix(links.participant.url)}`
+          expect(renamed!.eventLinks!.nextspace!.participant.shortUrl).toBe(`https://brk.mn/${participantCode}`)
+        })
       })
     })
 
