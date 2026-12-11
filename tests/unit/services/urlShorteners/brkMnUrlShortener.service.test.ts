@@ -65,7 +65,7 @@ describe('brkMnUrlShortener', () => {
   })
 
   test('resolves null on a network error rather than throwing', async () => {
-    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('DO NOT LOG THIS'))
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'))
     expect(await brkMnUrlShortener.createShortLink('https://example.org/x', 'spring-report')).toBeNull()
   })
 
