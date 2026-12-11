@@ -7,6 +7,7 @@ import backfillUnpackRequestStatus from './20261109000000-backfill-unpack-reques
 import nestConversationSummary from './20261118000000-nest-conversation-summary.js'
 import unpackRequestDestinations from './20261123000000-unpack-request-destinations.js'
 import moderatorNotifierSharingInstructions from './20261210000000-moderator-notifier-sharing-instructions.js'
+import removeJargonFilter from './20261211000000-remove-jargon-filter.js'
 
 /* Every migration this project has ever needed, hand-listed in the order it must run -
    deliberately not glob-discovered off the filesystem, so the run order is exactly this
@@ -21,7 +22,8 @@ const migrations = [
   backfillUnpackRequestStatus,
   nestConversationSummary,
   unpackRequestDestinations,
-  moderatorNotifierSharingInstructions
+  moderatorNotifierSharingInstructions,
+  removeJargonFilter
 ]
 
 /* Turns one umzug log event (a plain object like { event: 'migrating', name: '...' }) into
