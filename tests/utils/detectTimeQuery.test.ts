@@ -1,4 +1,4 @@
-import detectTimeQuery from '../../src/utils/detectTimeQuery'
+import detectTimeQuery, { isLastMinuteCatchUpRequest } from '../../src/utils/detectTimeQuery'
 
 // These tests are segmented so each group aligns with a specific helper/branch
 // inside src/utils/detectTimeQuery.ts. Each test case is annotated with which
@@ -449,6 +449,18 @@ describe('Detect Time Query Tests', () => {
         expect(timeRef!.direction).toEqual('last')
       }
     })
+
+    it('matches a message made only of recent-content sentences', () => {
+      const timeRef = detectTimeQuery('I missed that last part. What did she say?', startTime)
+
+      expect(timeRef).toMatchObject({ type: 'relative', duration: 60, direction: 'last' })
+    })
+
+    it('lets an explicit time win over a repeat request inside a longer question', () => {
+      const timeRef = detectTimeQuery('Can you repeat what they said at 2:15pm?', startTime)
+
+      expect(timeRef).toMatchObject({ type: 'absolute', time: '2:15' })
+    })
   })
 
   // Entire transcript catch-up phrases should return direction: 'first' and full duration
@@ -729,5 +741,100 @@ describe('Detect Time Query Tests', () => {
         expect(timeRef!.direction).toEqual('first')
       }
     })
+  })
+})
+
+describe('isLastMinuteCatchUpRequest', () => {
+  it.each([
+    'What did I just miss?',
+    'what did they just say',
+    'What did the speaker just say?',
+    'What was that?',
+    'Could you repeat that?',
+    "Sorry, didn't catch that",
+    'I missed that',
+    "I didn't hear what she said",
+    'What happened in the last minute?',
+    'Summarize the last minute',
+    'What was said in the last 60 seconds?'
+  ])('is true for a request about the last minute: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text)).toBe(true)
+  })
+
+  it.each([
+    'Berkie, what did I just miss?',
+    '@Berkie what did I just miss',
+    "hey Berkie, didn't catch that",
+    "what'd I just miss",
+    'what did they just say there',
+    'What did I just miss??',
+    'What did she say again?',
+    'I missed that last part. What did she say?',
+    'Sorry. What did I just miss?',
+    'didn’t catch that'
+  ])('allows a greeting, the bot name, filler words and phone punctuation: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(true)
+  })
+
+  it.each([
+    'What did I miss?',
+    'Catch me up on everything so far',
+    'Catch me up on the budget part',
+    "What's happened so far?",
+    'Summarize the talk',
+    "What's going on?",
+    'Quick recap?',
+    'What happened at 2:15pm?',
+    'How many alien sightings are reported per year?',
+    'How many words per minute does the speaker say?',
+    'What did the speaker say about error budgets?'
+  ])('is false for anything wider or more specific than the last minute: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(false)
+  })
+
+  it.each(['Catch me up', 'Berkie, catch me up please', 'Can you catch me up?', 'Fill me in', 'Bring me up to speed'])(
+    'leaves a bare "catch me up" to the whole-event answer late joiners need: "%s"',
+    (text) => {
+      expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(false)
+    }
+  )
+
+  it.each([
+    'What?',
+    'Huh?',
+    'Sorry',
+    'Sorry!',
+    'ok sorry',
+    'Excuse me',
+    'Pardon?',
+    'So what?',
+    "Don't get it",
+    'What did you say?',
+    "Sorry, didn't hear you"
+  ])('is false for a short reply that may be about Berkie\'s own message: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(false)
+  })
+
+  it.each([
+    'Can you repeat the definition of error budget you gave me earlier?',
+    'I missed that, can you explain what an SLO is?',
+    'Thanks, I missed that. What is a burn rate?',
+    'Could you repeat what the speaker said about error budgets?',
+    'Can you repeat what they said at 2:15pm?',
+    'What happened in the last 5 minutes?'
+  ])('is false for a longer question that only contains a catch-up phrase: "%s"', (text) => {
+    expect(isLastMinuteCatchUpRequest(text, 'Berkie')).toBe(false)
+  })
+
+  it.each([
+    ['a run of question marks', `${'?'.repeat(100_000)}a`],
+    ['a run of commas', `${', '.repeat(50_000)}x`]
+  ])('returns within a few milliseconds for a very long message made of %s', (_label, text) => {
+    const startedAt = performance.now()
+
+    const result = isLastMinuteCatchUpRequest(text, 'Berkie')
+
+    expect(result).toBe(false)
+    expect(performance.now() - startedAt).toBeLessThan(50)
   })
 })

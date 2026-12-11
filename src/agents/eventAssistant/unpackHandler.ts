@@ -11,6 +11,7 @@ import logger from '../../config/logger.js'
 import { findMessages } from '../../utils/messageVisibility.js'
 import {
   AgentResponse,
+  CatchUpCardOptions,
   CatchUpRefusalReason,
   CatchUpRefused,
   CatchUpSummary,
@@ -22,6 +23,7 @@ import {
 import { chunksStillSaved, isUnpackerEnabled, TRANSCRIPT_TEXT_CHUNKS } from '../helpers/unpackPassage.js'
 import ApiError from '../../utils/ApiError.js'
 import { assertChannelPasscode } from '../../utils/authChannels.js'
+import { isLastMinuteCatchUpRequest } from '../../utils/detectTimeQuery.js'
 
 // Transcript chunks only store when the speaker finished, so this compares chunk end times.
 // Clients pick a request's chunks with this same window, so change it there too.
@@ -99,6 +101,22 @@ export function isUnpackRequest(message): boolean {
   return message?.bodyType === 'json' && message?.body?.type === 'unpack_request'
 }
 
+function privateChatsOf(conversation, message): IChannel[] {
+  return (conversation.channels ?? []).filter((channel) => channel.direct && message.channels?.includes(channel.name))
+}
+
+export function canAnswerWithCatchUpCard(conversation, message): boolean {
+  return isUnpackerEnabled(conversation) && privateChatsOf(conversation, message).length > 0
+}
+
+export function isTypedCatchUp(conversation, message, botName?: string): boolean {
+  return (
+    canAnswerWithCatchUpCard(conversation, message) &&
+    typeof message?.body === 'string' &&
+    isLastMinuteCatchUpRequest(message.body, botName)
+  )
+}
+
 /**
  * Checks a catch-up request's body and transcript passcode while it is being posted, the same checks
  * the passage endpoint makes, and returns it without the passcode so that is never saved in chat history.
@@ -126,7 +144,8 @@ function refusal(reason: CatchUpRefusalReason, userMessage, channels: IChannel[]
       text: UNPACK_REPLIES[reason]
     },
     messageType: 'json',
-    channels
+    channels,
+    parent: userMessage.parentMessage
   }
 }
 
@@ -151,22 +170,35 @@ function receivedAt(message): number {
   return createdAt >= idTime && createdAt < idTime + 2000 ? createdAt : idTime
 }
 
-/**
- * Counts request messages, saved before any job runs, so quick repeat taps can't all get through. Requests
- * Berkie refused or couldn't parse never reached the AI model, so they don't count against a retry.
- */
-function isRateLimited(conversation, userMessage, askedAt: Date): boolean {
-  const windowStart = askedAt.getTime() - 60 * 1000
-  const refused = new Set(
-    (conversation.messages ?? [])
-      .filter((message) => message.bodyType === 'json' && message.body?.type === 'catch_up_refused')
+function countsTowardLimit(conversation, message, botName?: string): boolean {
+  if (isUnpackRequest(message)) return unpackRequestBodySchema.safeParse(message.body).success
+  return message.bodyType === 'text' && isTypedCatchUp(conversation, message, botName)
+}
+
+function requestsRepliedWith(messages, type: string): Set<string> {
+  return new Set(
+    messages
+      .filter((message) => message.bodyType === 'json' && message.body?.type === type)
       .map((message) => message.body.requestMessage)
   )
-  const earlierRequests = (conversation.messages ?? []).filter((message) => {
-    if (!isUnpackRequest(message) || message._id.equals(userMessage._id)) return false
-    if (refused.has(message._id.toString()) || !unpackRequestBodySchema.safeParse(message.body).success) return false
+}
+
+/**
+ * Counts request messages, saved before any job runs, so quick repeat taps can't all get through. Wording only
+ * the AI classifier recognized counts once its card is saved. Requests Berkie refused or couldn't parse never
+ * reached the AI model, so they don't count against a retry.
+ */
+function isRateLimited(conversation, userMessage, askedAt: Date, botName?: string): boolean {
+  const windowStart = askedAt.getTime() - 60 * 1000
+  const messages = conversation.messages ?? []
+  const refused = requestsRepliedWith(messages, 'catch_up_refused')
+  const answeredWithCard = requestsRepliedWith(messages, 'catch_up_summary')
+  const earlierRequests = messages.filter((message) => {
+    if (message._id.equals(userMessage._id) || refused.has(message._id.toString())) return false
+    if (!message.owner?._id?.equals(userMessage.owner)) return false
     const sentAt = receivedAt(message)
-    return message.owner?._id?.equals(userMessage.owner) && sentAt >= windowStart && sentAt <= askedAt.getTime()
+    if (sentAt < windowStart || sentAt > askedAt.getTime()) return false
+    return answeredWithCard.has(message._id.toString()) || countsTowardLimit(conversation, message, botName)
   })
   return earlierRequests.length >= UNPACK_REQUESTS_PER_MINUTE
 }
@@ -194,6 +226,19 @@ function newestChunksThatFit(chunks: UnpackTranscriptChunk[]): UnpackTranscriptC
     kept.unshift(chunk)
   }
   return kept
+}
+
+// Picks the same chunks the button's page would, so typing and pressing summarize the same speech
+async function lastMinuteOfTranscript(conversationId, askedAt: Date): Promise<UnpackTranscriptChunk[]> {
+  const newestFirst: UnpackTranscriptChunk[] = await findMessages(
+    conversationId,
+    'model',
+    { ...TRANSCRIPT_TEXT_CHUNKS, createdAt: { $lte: askedAt } },
+    { select: 'body createdAt', sort: { createdAt: -1, _id: -1 }, limit: UNPACK_CATCH_UP_MAX_CHUNKS, lean: true }
+  )
+  if (newestFirst.length === 0) return []
+  const windowStart = new Date(newestFirst[0].createdAt).getTime() - UNPACK_LAST_MINUTE_WINDOW_SECONDS * 1000
+  return newestFirst.filter((chunk) => new Date(chunk.createdAt).getTime() >= windowStart).reverse()
 }
 
 async function latestTranscriptEnd(conversationId, askedAt: Date): Promise<Date | null> {
@@ -245,46 +290,13 @@ export async function summarizeCatchUp(
   }
 }
 
-/**
- * Summarizes the transcript chunks a participant's browser picked for "Catch me up".
- * @param agent - the Event Assistant agent, with its conversation's messages and channels populated
- * @param userMessage - the participant's unpack_request message
- * @returns one reply for the participant's Private Chat, or nothing when the request should be ignored
- */
-export default async function handleUnpackRequest(agent, userMessage): Promise<AgentResponse<unknown>[]> {
+async function summarizeIntoCard(
+  agent,
+  userMessage,
+  { candidates, latestEnd, askedAt, channels, request }: CatchUpCardOptions
+): Promise<AgentResponse<unknown>[]> {
   const { conversation } = agent
-  if (!isUnpackerEnabled(conversation)) return []
-
-  const parsed = unpackRequestBodySchema.safeParse(userMessage.body)
-  if (!parsed.success) {
-    logger.warn(`unpack: ignoring malformed request ${userMessage._id}: ${parsed.error.message}`)
-    return []
-  }
-  const request = parsed.data
-
-  const channels: IChannel[] = conversation.channels.filter(
-    (channel) => channel.direct && userMessage.channels?.includes(channel.name)
-  )
-  if (channels.length === 0) {
-    logger.warn(`unpack: ignoring request ${userMessage._id} sent outside a Private Chat`)
-    return []
-  }
-
-  // The job queue can lag, so time counts from when the participant asked, not now
-  const askedAt = new Date(receivedAt(userMessage))
-  if (isRateLimited(conversation, userMessage, askedAt)) return [refusal('rateLimited', userMessage, channels)]
-
-  const latestEnd = await latestTranscriptEnd(conversation._id, askedAt)
-  if (request.chunkIds.length === 0) {
-    return [refusal(latestEnd ? 'noPassagesSent' : 'noTranscript', userMessage, channels)]
-  }
-
-  const namedChunks = await findTranscriptChunks(conversation._id, request.chunkIds)
-  if (!namedChunks) {
-    logger.warn(`unpack: request ${userMessage._id} named a chunk outside ${conversation._id}'s transcript`)
-    return [refusal('chunkNotInTranscript', userMessage, channels)]
-  }
-  const chunks = newestChunksThatFit(namedChunks)
+  const chunks = newestChunksThatFit(candidates)
   if (chunks.length === 0) return [refusal('passageTooLong', userMessage, channels)]
   const quote = chunks.map((chunk) => chunk.body).join(' ')
 
@@ -341,5 +353,73 @@ export default async function handleUnpackRequest(agent, userMessage): Promise<A
     return [refusal('chunkNotInTranscript', userMessage, channels)]
   }
 
-  return [{ visible: true, message, messageType: 'json', channels, messageId: answerId }]
+  return [{ visible: true, message, messageType: 'json', channels, messageId: answerId, parent: userMessage.parentMessage }]
+}
+
+/**
+ * Summarizes the transcript chunks a participant's browser picked for "Catch me up".
+ * @param agent - the Event Assistant agent, with its conversation's messages and channels populated
+ * @param userMessage - the participant's unpack_request message
+ * @returns one reply for the participant's Private Chat, or nothing when the request should be ignored
+ */
+export default async function handleUnpackRequest(agent, userMessage): Promise<AgentResponse<unknown>[]> {
+  const { conversation } = agent
+  if (!isUnpackerEnabled(conversation)) return []
+
+  const parsed = unpackRequestBodySchema.safeParse(userMessage.body)
+  if (!parsed.success) {
+    logger.warn(`unpack: ignoring malformed request ${userMessage._id}: ${parsed.error.message}`)
+    return []
+  }
+  const request = parsed.data
+
+  const channels = privateChatsOf(conversation, userMessage)
+  if (channels.length === 0) {
+    logger.warn(`unpack: ignoring request ${userMessage._id} sent outside a Private Chat`)
+    return []
+  }
+
+  // The job queue can lag, so time counts from when the participant asked, not now
+  const askedAt = new Date(receivedAt(userMessage))
+  if (isRateLimited(conversation, userMessage, askedAt, agent.agentConfig?.botName)) {
+    return [refusal('rateLimited', userMessage, channels)]
+  }
+
+  const latestEnd = await latestTranscriptEnd(conversation._id, askedAt)
+  if (request.chunkIds.length === 0) {
+    return [refusal(latestEnd ? 'noPassagesSent' : 'noTranscript', userMessage, channels)]
+  }
+
+  const namedChunks = await findTranscriptChunks(conversation._id, request.chunkIds)
+  if (!namedChunks) {
+    logger.warn(`unpack: request ${userMessage._id} named a chunk outside ${conversation._id}'s transcript`)
+    return [refusal('chunkNotInTranscript', userMessage, channels)]
+  }
+  return summarizeIntoCard(agent, userMessage, { candidates: namedChunks, latestEnd, askedAt, channels, request })
+}
+
+/**
+ * Answers a typed "what did I just miss" with the button's card. Doesn't check the Unpacker switch: call
+ * canAnswerWithCatchUpCard first.
+ * @param agent - the Event Assistant agent, with its conversation's messages and channels populated
+ * @returns one reply for the participant's Private Chat, or nothing when it was sent anywhere else
+ */
+export async function handleTypedCatchUp(agent, userMessage): Promise<AgentResponse<unknown>[]> {
+  const { conversation } = agent
+  const channels = privateChatsOf(conversation, userMessage)
+  if (channels.length === 0) {
+    logger.warn(`unpack: ignoring typed catch-up ${userMessage._id} sent outside a Private Chat`)
+    return []
+  }
+
+  const askedAt = new Date(receivedAt(userMessage))
+  if (isRateLimited(conversation, userMessage, askedAt, agent.agentConfig?.botName)) {
+    return [refusal('rateLimited', userMessage, channels)]
+  }
+
+  const candidates = await lastMinuteOfTranscript(conversation._id, askedAt)
+  if (candidates.length === 0) return [refusal('noTranscript', userMessage, channels)]
+  const latestEnd = new Date(candidates[candidates.length - 1].createdAt)
+  const request = { mode: 'lastMinute' as const, destination: 'privateChat' as const }
+  return summarizeIntoCard(agent, userMessage, { candidates, latestEnd, askedAt, channels, request })
 }

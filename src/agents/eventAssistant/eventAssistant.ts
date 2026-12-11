@@ -3,6 +3,8 @@ import verify from '../helpers/verify.js'
 import {
   AgentMessageActions,
   AgentResponse,
+  CatchUpRefused,
+  CatchUpSummary,
   ConversationEvent,
   ConversationHistory,
   IChannel,
@@ -27,11 +29,17 @@ import getDefaultEventAssistantToolNames from './eventAssistantDefaultTools.js'
 import generateImageResponse from './imageGenerator.js'
 import { parseSlashCommands, hasCommand, extractMessageText, SlashCommand } from '../helpers/slashCommandParser.js'
 import generateMindMap from './mindMapGenerator.js'
-import handleUnpackRequest, { isUnpackRequest, validateUnpackRequest } from './unpackHandler.js'
+import handleUnpackRequest, {
+  handleTypedCatchUp,
+  isTypedCatchUp,
+  isUnpackRequest,
+  validateUnpackRequest
+} from './unpackHandler.js'
 import { checkBotIntent, matchBotMention, normalizeBotMention } from '../helpers/intentChecks.js'
 import { loadGoal } from '../../goals/loader.js'
 import { GROUP_CHAT_CHANNELS, isGroupChatMessage, currentGroupChannelName } from '../helpers/groupChatChannel.js'
 import { findMessages } from '../../utils/messageVisibility.js'
+import { isLastMinuteCatchUpRequest } from '../../utils/detectTimeQuery.js'
 import findWarmUpAnswers from '../helpers/warmUpAnswers.js'
 import getConversationHistory from '../helpers/getConversationHistory.js'
 import { formatMultiUserConversationHistory } from '../helpers/llmInputFormatters.js'
@@ -732,6 +740,10 @@ export default verify({
     const modifiedMessage = { ...userMessage }
     modifiedMessage.body = extractMessageText(userMessage)
 
+    if (!forceVisual && isTypedCatchUp(this.conversation, modifiedMessage, this.agentConfig?.botName)) {
+      return handleTypedCatchUp(this, modifiedMessage)
+    }
+
     return answerQuestion.call(this, modifiedMessage, filterModeratorHistory(conversationHistory), {
       ...options,
       forceVisual,
@@ -969,8 +981,13 @@ export default verify({
       promptType: responses[0]?.promptType,
       topic: responses[0]?.topic
     }
-    // Catch-ups skip the assistant's own model, so the trace would otherwise name the wrong one
-    if (isUnpackRequest(userMessage)) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
+    // Catch-ups skip the assistant's own model, except when its AI classifier is what picked the card
+    const replyType = (responses[0]?.message as CatchUpSummary | CatchUpRefused | undefined)?.type
+    const catchUpCard = replyType === 'catch_up_summary' || replyType === 'catch_up_refused'
+    const skippedClassifier =
+      isUnpackRequest(userMessage) ||
+      (catchUpCard && isLastMinuteCatchUpRequest(extractMessageText(userMessage), this.agentConfig?.botName))
+    if (skippedClassifier) return { ...metadata, ...bedrockTraceModel(config.unpackLLMModel) }
     return metadata
   }
 })

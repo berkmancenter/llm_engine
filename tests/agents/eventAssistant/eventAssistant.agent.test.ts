@@ -291,6 +291,50 @@ describe(`event assistant CI tests`, () => {
     testTimeout
   )
 
+  describe('with the Unpacker on', () => {
+    beforeEach(async () => {
+      conversation.features = [...(conversation.features ?? []), { name: 'unpacker', enabled: true }]
+      await conversation.save()
+      agent.conversation.features = conversation.features
+    })
+
+    it(
+      'gives a catch-up card when the classifier reads a paraphrase as about the last minute',
+      async () => {
+        // The card records the request by ID, which the server always has by the time Berkie answers
+        const msg = {
+          ...(await createQuestion('sorry, I zoned out, what was that last bit?')),
+          _id: new mongoose.Types.ObjectId()
+        }
+
+        const responses = await defaultAgentTypes.eventAssistant.respond.call(agent, { messages: [] }, msg)
+
+        console.log(`A: ${responses[0].message.text}`)
+        expect(responses[0].message.type).toBe('catch_up_summary')
+      },
+      testTimeout
+    )
+
+    it(
+      'keeps a chat answer for a recap of the talk so far',
+      async () => {
+        const msg = await createQuestion('Can you summarize the talk so far?')
+        agent.conversationHistorySettings = {
+          endTime: new Date(startTime.getTime() + 313 * 1000),
+          count: 100,
+          directMessages: true
+        }
+
+        const responses = await defaultAgentTypes.eventAssistant.respond.call(agent, { messages: [] }, msg)
+
+        await validateResponse(responses)
+        expect(responses[0].classification).toBe(QuestionClassification.CATCHUP)
+        expect(responses[0].message.type).toBe('catchup')
+      },
+      testTimeout
+    )
+  })
+
   it(
     'provides a limited response to an on-topic question not answered in the event',
     async () => {

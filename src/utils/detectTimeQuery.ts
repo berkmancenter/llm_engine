@@ -86,25 +86,29 @@ function checkRecentContentRequest(originalText): Result | null {
   const defaultRecentDuration = 60
   const recentPatterns = [
     // Simple clarification requests - standalone words/phrases + "what was that X"
-    /^(wait,?\s+)?(what(\s+was\s+that(\s+(question|statement|remark|comment|thing|part))?)?|huh|come\s+again|pardon(\s+me)?|excuse\s+me|sorry)\??$/i,
+    /^(wait,?\s+)?(what(\s+was\s+that(\s+(question|statement|remark|comment|thing|part))?)?|huh|come\s+again|pardon(\s+me)?|excuse\s+me|sorry)[?.!]*$/i,
 
     // "What did [subject] [action]" patterns - covers pronouns and speaker (NOT "I miss")
-    /^(wait,?\s+)?what\s+did\s+(he|she|they|you|(the\s+)?speaker)\s*(just\s*)?(say|mention)\??$/i,
+    /^(wait,?\s+)?what\s+did\s+(he|she|they|you|(the\s+)?speaker)\s*(just\s*)?(say|mention)[?.!]*$/i,
 
     // "What did I just miss" - only with temporal qualifiers that indicate recent/immediate context
-    /^(wait,?\s+)?what\s+did\s+i\s+just\s+miss\??$/i,
+    /^(wait,?\s+)?what\s+did\s+i\s+just\s+miss[?.!]*$/i,
 
     // "What is [pronoun] talking about" patterns
-    /^what\s+is\s+(he|she|they)\s+talking\s+about(\s+now)?\??$/i,
+    /^what\s+is\s+(he|she|they)\s+talking\s+about(\s+now)?[?.!]*$/i,
 
     // "Didn't catch/hear" patterns
-    /^(sorry,?\s*)?(didn't|don't)\s+(catch|hear|get)\s+(that|it|you)(\s+(last\s+)?(part|bit|thing))?\??$/i,
+    /^(sorry,?\s*)?(didn't|don't)\s+(catch|hear|get)\s+(that|it|you)(\s+(last\s+)?(part|bit|thing))?[?.!]*$/i,
 
-    // Repeat requests and "I missed" patterns
-    /\b((can|could|would)\s+you\s+(repeat|say\s+that\s+again)|repeat\s+that|say\s+that\s+again)\b|\bi\s+(missed|didn't\s+hear|didn't\s+catch)\s+(that|it|what\s+(he|she|they)\s+said)\b/i
+    // Repeat requests and "I missed" patterns, as a whole sentence only, so a longer question such as
+    // "repeat what they said at 2:15pm" keeps its own time
+    /^(sorry,?\s*)?(((can|could|would)\s+you\s+)?(repeat\s+that|say\s+that\s+again)|i\s+(missed|didn't\s+hear|didn't\s+catch)\s+(that|it|what\s+(he|she|they)\s+said)(\s+(last\s+)?(part|bit|thing))?)(,?\s+please)?[?.!]*$/i
   ]
 
-  if (recentPatterns.some((pattern) => pattern.test(originalText.trim()))) {
+  // Every sentence must be a request, so "I missed that. What did she say?" counts but "I missed that.
+  // What is a burn rate?" doesn't
+  const sentences = originalText.trim().split(/(?<=[.!?])\s+/)
+  if (sentences.every((sentence) => recentPatterns.some((pattern) => pattern.test(sentence)))) {
     return {
       confidence: 0.8,
       timeReference: {
@@ -568,4 +572,51 @@ export default function detectTimeQuery(text: string, eventStartTime: Date, curr
   }
 
   return null
+}
+
+// Real requests are far shorter; the cap also stops the trailing-text patterns from backtracking for seconds
+const MAX_CATCH_UP_REQUEST_LENGTH = 100
+const LEADING_GREETING = /^(?:hey|hi|hello|ok|okay|so)\b[,!.]?\s*/i
+const LEADING_APOLOGY = /^(?:wait|sorry)\b[,!.]?\s*/i
+const TRAILING_FILLER = /(?:[\s,]+(?:there|again|please|now))+$/i
+// No "you" and no bare "what" or "sorry": in a Private Chat those are usually about Berkie's last answer
+const LAST_MINUTE_REQUESTS = [
+  /^what\s+did\s+i\s+just\s+miss$/i,
+  /^what\s+was\s+that(\s+(last\s+)?(question|statement|remark|comment|thing|part|bit))?$/i,
+  /^what\s+did\s+(he|she|they|(the\s+)?speaker)\s+(just\s+)?(say|mention)$/i,
+  /^what\s+is\s+(he|she|they)\s+talking\s+about(\s+now)?$/i,
+  /^(i\s+)?didn't\s+(catch|hear)\s+(that|it|what\s+(he|she|they)\s+said)(\s+(last\s+)?(part|bit|thing))?$/i,
+  /^i\s+missed\s+(that|it|what\s+(he|she|they)\s+said)(\s+(last\s+)?(part|bit|thing))?$/i,
+  /^((can|could|would)\s+you\s+)?repeat\s+that$/i,
+  /^(what\s+(happened|was\s+said|did\s+i\s+miss)\s+in|summari[sz]e|recap)\s+the\s+last\s+(minute|60\s+seconds)$/i
+]
+
+function withoutBotName(text: string, botName?: string): string {
+  const [first, ...rest] = text.split(' ')
+  const name = first.replace(/[,:!.]+$/, '')
+  const addressesBot = name.startsWith('@') || (!!botName && name.toLowerCase() === botName.toLowerCase())
+  return addressesBot && rest.length > 0 ? rest.join(' ') : text
+}
+
+function withoutPadding(sentence: string): string {
+  return sentence
+    .replace(LEADING_APOLOGY, '')
+    .replace(/[?.!\s]+$/, '')
+    .replace(TRAILING_FILLER, '')
+    .replace(/\bwhat'd\b/i, 'what did')
+}
+
+/**
+ * True when the whole message only asks what was said in the last minute or so, such as "what did I just
+ * miss". A bare "catch me up" doesn't count: late joiners send it and need the whole event, not a minute.
+ */
+export function isLastMinuteCatchUpRequest(text: string, botName?: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length > MAX_CATCH_UP_REQUEST_LENGTH) return false
+  const spaced = trimmed.replace(/[‘’]/g, "'").replace(/\s+/g, ' ')
+  const requests = withoutBotName(spaced.replace(LEADING_GREETING, ''), botName)
+    .split(/(?<=[.!?])\s+/)
+    .map(withoutPadding)
+    .filter((request) => request.length > 0)
+  return requests.length > 0 && requests.every((request) => LAST_MINUTE_REQUESTS.some((pattern) => pattern.test(request)))
 }
