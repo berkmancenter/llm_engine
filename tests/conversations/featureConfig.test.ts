@@ -1,3 +1,4 @@
+import agentTypes from '../../src/agents/index.js'
 import conversationTypes from '../../src/conversations/index.js'
 import { FeatureConfig } from '../../src/types/index.types.js'
 
@@ -58,5 +59,18 @@ describe('eventAssistant unpacker feature', () => {
   test('starts no agents and has no slash command, since participants trigger it with buttons', () => {
     expect(unpacker!.agents).toEqual([])
     expect(unpacker!.slashCommand).toBeUndefined()
+  })
+})
+
+describe('eventAssistant jargon filter removal', () => {
+  test('offers no jargon filter feature, since the Unpacker explains terms', () => {
+    const names = conversationTypes.eventAssistant.features!.map((f) => f.name)
+    expect(names).not.toContain('jargonFilter')
+  })
+
+  test('creates no jargon filter agent for new events', () => {
+    const agentNames = conversationTypes.eventAssistant.agents!.map((a) => a.name)
+    expect(agentNames).not.toContain('jargonFilterAgent')
+    expect(Object.keys(agentTypes)).not.toContain('jargonFilterAgent')
   })
 })

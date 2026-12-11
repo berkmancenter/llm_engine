@@ -4,7 +4,6 @@ import backChannelInsights from './backChannel/backChannelInsights.js'
 import eventAssistant from './eventAssistant/eventAssistant.js'
 import proactiveGroupAgent from './proactiveGroupAgent/proactiveGroupAgent.js'
 import moderatorNotifier from './moderatorNotifier/moderatorNotifier.js'
-import jargonFilterAgent from './jargonFilter/jargonFilter.js'
 import librarian from './librarian/librarianAgent.js'
 import chatbot from './chatbot/chatbot.js'
 import communityAssistant from './communityAssistant/communityAssistant.js'
@@ -49,7 +48,6 @@ const agentTypes = {
   chatbot,
   proactiveGroupAgent,
   moderatorNotifier,
-  jargonFilterAgent,
   voiceAssistant,
   librarian,
   communityAssistant,

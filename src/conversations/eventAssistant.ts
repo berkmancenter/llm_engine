@@ -170,17 +170,6 @@ const eventAssistant: ConversationType = {
       properties: []
     },
     {
-      name: 'jargonFilter',
-      label: 'Jargon Filter',
-      description: 'Automatically explains jargon and technical terms used by speakers.',
-      prerequisite: 'Enable it by turning on "Jargon Clarification" in your event settings.',
-      category: 'assistant',
-      userControlled: true,
-      default: true,
-      agents: [],
-      properties: []
-    },
-    {
       name: 'seriesHistory',
       label: 'Series History',
       description: 'Lets the assistant draw on transcripts from past events in the same series when answering questions.',
@@ -326,10 +315,6 @@ const eventAssistant: ConversationType = {
         { $ref: 'pregame.warmUpQuestionOptions', as: 'agentConfig.warmUpQuestion.options' },
         { $ref: 'pregame.groupChannelOpener', as: 'agentConfig.groupChannelOpener' }
       ]
-    },
-    {
-      name: 'jargonFilterAgent',
-      properties: [{ $ref: 'llmModel.llmModel' }, { $ref: 'llmModel.llmPlatform' }]
     },
     {
       name: 'voiceAssistant',

@@ -144,23 +144,6 @@ const testAgentTypeSpecification = {
     }
   },
 
-  jargonFilterAgent: {
-    respond: mockRespond,
-    start: mockStart,
-    stop: mockStop,
-    name: 'Jargon Filter Agent',
-    description: 'Test jargon filter agent',
-    maxTokens: 500,
-    defaultTriggers: { periodic: { timerPeriod: 120 } },
-    priority: 50,
-    llmTemplateVars: { system: [], user: [] },
-    defaultLLMTemplates: {
-      system: 'You are a jargon filter agent',
-      user: 'Analyze this transcript: {transcript}'
-    },
-    defaultLLMPlatform,
-    defaultLLMModel
-  },
   voiceAssistant: {
     respond: mockRespond,
     evaluate: mockEvaluate,
@@ -1642,7 +1625,7 @@ describe('Conversation service methods', () => {
         active: true
       })
       const survivingAgent = new Agent({
-        agentType: 'jargonFilterAgent',
+        agentType: 'librarian',
         conversation: conversation._id,
         active: true
       })

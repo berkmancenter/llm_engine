@@ -256,7 +256,7 @@ describe('curateVibesCard', () => {
         eventName: 'The Future of Work',
         durationMinutes: 58,
         speakerCount: 3,
-        activeAgentTypeLabels: ['a jargon filter']
+        activeAgentTypeLabels: ['a resource librarian']
       },
       llm
     )
@@ -268,7 +268,7 @@ describe('curateVibesCard', () => {
       .map((standout) => standout.text)
       .join(' ')
       .toLowerCase()
-    expect(standoutText).not.toMatch(/jargon filter/)
+    expect(standoutText).not.toMatch(/resource librarian/)
   })
 
   it('adds a data-availability note when no tracked sessions were captured', async () => {
