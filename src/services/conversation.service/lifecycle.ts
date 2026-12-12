@@ -158,7 +158,12 @@ export async function doStartConversation(conversation) {
   for (const agent of doc.agents) {
     // needed so agent has all conversation info for activation
     agent.conversation = doc
-    await agentService.startAgent(agent)
+    try {
+      await agentService.startAgent(agent)
+    } catch (err) {
+      // An agent whose type a later release removed can't be saved. Skip it so the rest of the event still starts
+      logger.error(`Failed to start ${agent.agentType} agent ${agent._id} for conversation ${doc._id}`, err)
+    }
   }
   await scheduleTranscriptBatching(doc)
   await scheduleAutoStop(doc)
