@@ -386,3 +386,22 @@ describe('history backstop applies the hide context the messages were populated 
     expect(bodies(history.messages)).toEqual([s.authorMsg.body])
   })
 })
+
+describe('populateMessagesForModel', () => {
+  it('leaves image data out of the messages it loads, keeping their text, since every new post runs this load', async () => {
+    await insertMessage(s.other, conversationOne, {
+      bodyType: 'multimodal',
+      body: {
+        type: 'unpack_visual',
+        text: 'Visual for the explanation above.',
+        media: [{ type: 'image', data: 'ZHJhd24=', mimeType: 'image/png' }]
+      }
+    })
+    const conversation: any = await Conversation.findById(conversationOne._id)
+
+    await populateMessagesForModel(conversation)
+
+    const loaded = conversation.messages.find((message) => message.bodyType === 'multimodal')
+    expect(loaded.body).toEqual({ type: 'unpack_visual', text: 'Visual for the explanation above.' })
+  })
+})
