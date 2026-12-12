@@ -369,6 +369,17 @@ describe('explainPassage', () => {
     expect(systemPrompt).not.toMatch(/^- terms:/m)
     expect(result).toEqual(sections)
   })
+  it.each([
+    ['blank alt text', { description: 'A line chart of outages by year.', altText: '  ' }],
+    ['a blank description', { description: '', altText: 'A falling line of outages by year.' }]
+  ])('drops a visual with %s, so no image is drawn without a label or a plan', async (_case, visual) => {
+    mockGetChatPromptResponse.mockResolvedValueOnce({ ...sections, visual })
+    const passage = buildPassage(transcript, range(middle, 0, middle, 4))
+
+    const result = await explainPassage({}, { topic: 'Reliability engineering', passage, before: '', after: '' })
+
+    expect(result.visual).toBeNull()
+  })
   it('asks for a visual as a drawing description and alt text only, with no caption', async () => {
     const passage = buildPassage(transcript, range(middle, 0, middle, 4))
 

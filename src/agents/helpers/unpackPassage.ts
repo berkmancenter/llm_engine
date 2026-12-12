@@ -317,7 +317,7 @@ export async function explainPassage(
   const passageLines = formatTranscript(
     passage.pieces.map(({ chunk, text }) => ({ createdAt: chunk.createdAt, body: text }))
   )
-  return getChatPromptResponse(
+  const sections = await getChatPromptResponse(
     llm,
     UNPACK_PASSAGE_SYSTEM_PROMPT,
     UNPACK_PASSAGE_USER_TEMPLATE,
@@ -325,4 +325,8 @@ export async function explainPassage(
     [],
     unpackPassageSectionsSchema
   )
+  // An image needs a plan to draw from and a label for screen readers, or it goes out unlabeled
+  const { visual } = sections
+  const usable = visual && visual.description.trim() && visual.altText.trim()
+  return { ...sections, visual: usable ? visual : null }
 }
