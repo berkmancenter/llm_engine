@@ -8,6 +8,7 @@ import nestConversationSummary from './20261118000000-nest-conversation-summary.
 import unpackRequestDestinations from './20261123000000-unpack-request-destinations.js'
 import moderatorNotifierSharingInstructions from './20261210000000-moderator-notifier-sharing-instructions.js'
 import removeJargonFilter from './20261211000000-remove-jargon-filter.js'
+import saveUnpackerOffForOlderEvents from './20261211000001-save-unpacker-off-for-older-events.js'
 
 /* Every migration this project has ever needed, hand-listed in the order it must run -
    deliberately not glob-discovered off the filesystem, so the run order is exactly this
@@ -23,7 +24,8 @@ const migrations = [
   nestConversationSummary,
   unpackRequestDestinations,
   moderatorNotifierSharingInstructions,
-  removeJargonFilter
+  removeJargonFilter,
+  saveUnpackerOffForOlderEvents
 ]
 
 /* Turns one umzug log event (a plain object like { event: 'migrating', name: '...' }) into
