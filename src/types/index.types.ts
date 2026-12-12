@@ -420,6 +420,21 @@ export interface UnpackAskCount {
 
 export type UnpackCountEvent = Pick<UnpackAskCount, 'chunkId' | 'count'>
 
+export type UnpackGroupChatStatus = 'posted' | 'hidden'
+
+export interface UnpackAskedPassage {
+  chunkId: string
+  createdAt: string
+  text: string
+  count: number
+  groupChat: UnpackGroupChatStatus | null
+}
+
+export interface UnpackGroupPostEvent {
+  chunkId: string
+  status: UnpackGroupChatStatus | null
+}
+
 export interface UnpackPreviewExplanation {
   range: UnpackRange
   chunkIds: string[]
