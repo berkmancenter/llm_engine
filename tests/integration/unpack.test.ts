@@ -994,6 +994,7 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       expect(res.body.explanation).toEqual({
         ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters']),
         headline: sections.headline,
+        terms: [],
         visual: null
       })
       expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
