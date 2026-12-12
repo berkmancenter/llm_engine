@@ -3096,6 +3096,23 @@ describe('Unpacker cards sent by a client', () => {
     expect(await Message.countDocuments({ 'body.type': body.type })).toBe(0)
   })
 
+  it.each(cardBodies)('refuses a $type message written as JSON text with a text body type', async (body) => {
+    const { conversation } = await createEvent()
+
+    await request(app)
+      .post('/v1/messages')
+      .set('Authorization', `Bearer ${participantAccessToken}`)
+      .send({
+        conversation: conversation._id.toString(),
+        bodyType: 'text',
+        channels: groupChatWithPasscode(conversation),
+        body: JSON.stringify(body)
+      })
+      .expect(httpStatus.BAD_REQUEST)
+
+    expect(await Message.countDocuments({ conversation: conversation._id, channels: 'chat' })).toBe(0)
+  })
+
   it('still accepts a JSON string body that is not a card', async () => {
     const { conversation } = await createEvent()
 

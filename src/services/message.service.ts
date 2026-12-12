@@ -363,10 +363,10 @@ const handleFeedbackMessage = async (message, user, conversation) => {
  * @param {User} user
  * @returns {Promise<[Message]>}
  */
-// Clients draw a card from an object body whatever its bodyType, and from a JSON string body when bodyType is json
+// A client may parse any text body that looks like JSON, so text is read whatever its bodyType
 const isUnpackCard = (message) => {
   let { body } = message
-  if (message.bodyType === 'json' && typeof body === 'string') {
+  if (typeof body === 'string') {
     try {
       body = JSON.parse(body)
     } catch {
