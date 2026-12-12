@@ -973,7 +973,7 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       const card = await Message.findById(cardId)
       expect(res.body.sentToPrivateChat).toEqual({ messageId: cardId, sentAt: card!.createdAt!.toISOString() })
       expect(res.body.explanation).toEqual({
-        ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters', 'terms']),
+        ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters']),
         headline: sections.headline,
         visual: null
       })
