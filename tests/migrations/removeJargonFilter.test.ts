@@ -2,7 +2,7 @@ import mongoose from 'mongoose'
 import migration from '../../migrations/20261211000000-remove-jargon-filter.js'
 import setupIntTest from '../utils/setupIntTest.js'
 
-// setupIntTest() does not clear agendaJobs, so each test manages its own cleanup.
+// setupIntTest() only clears collections with a loaded model, and this file loads none, so it cleans up after itself.
 setupIntTest()
 
 const users = () => mongoose.connection.db!.collection('baseusers')
@@ -37,12 +37,9 @@ const agentIdsOn = async (conversationId: mongoose.Types.ObjectId) =>
 const jobAgentIds = async () => (await agendaJobs().find({}).toArray()).map((job) => String(job.data.agentId))
 
 describe('remove-jargon-filter migration', () => {
-  beforeEach(async () => {
-    await agendaJobs().deleteMany({})
-  })
-  afterAll(async () => {
-    await agendaJobs().deleteMany({})
-  })
+  const clear = () => Promise.all([users(), conversations(), agendaJobs()].map((collection) => collection.deleteMany({})))
+  beforeEach(clear)
+  afterAll(clear)
 
   it('takes only the jargon filter agent off the event, keeping the other agents in order', async () => {
     const { conversationId, eventAssistant, moderatorNotifier } = await seedEvent()
