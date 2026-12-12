@@ -967,17 +967,32 @@ async function groupChatStatuses(conversationId: mongoose.Types.ObjectId | strin
   return statuses
 }
 
-async function announceGroupChatStatuses(conversationId: mongoose.Types.ObjectId | string, chunkIds: string[]) {
+async function sendGroupChatStatuses(conversationId: mongoose.Types.ObjectId | string, chunkIds: string[]) {
   const statuses = await groupChatStatuses(conversationId, chunkIds)
   for (const chunkId of chunkIds) {
-    const status = statuses.get(chunkId)
-    if (!status) continue
-    const event: UnpackGroupPostEvent = { chunkId, status }
+    const event: UnpackGroupPostEvent = { chunkId, status: statuses.get(chunkId) ?? null }
     runInBackground(
       websocketGateway.broadcast(conversationId.toString(), 'unpack:groupPost', event, [MODERATOR_CHANNEL]),
       `announcing the Group Chat status of ${chunkId} in ${conversationId}`
     )
   }
+}
+
+// The newest status announce in each conversation. The websocket event carries a whole status, not a change, so each
+// announce reads the database only after the one before it has sent; otherwise a slow read could send an older status last.
+const latestStatusAnnounces = new Map<string, Promise<void>>()
+
+/** Tells the moderator channel each chunk's Group Chat status, null for a chunk no post covers any more. */
+function announceGroupChatStatuses(conversationId: mongoose.Types.ObjectId | string, chunkIds: string[]) {
+  const key = conversationId.toString()
+  const previous = latestStatusAnnounces.get(key) ?? Promise.resolve()
+  const announcing = previous.then(() => sendGroupChatStatuses(conversationId, chunkIds))
+  const settled = announcing.catch(() => undefined)
+  latestStatusAnnounces.set(key, settled)
+  settled.then(() => {
+    if (latestStatusAnnounces.get(key) === settled) latestStatusAnnounces.delete(key)
+  })
+  return announcing
 }
 
 /** Tells the moderator channel the new Group Chat status of every chunk the Unpacker posts among `messageIds` cover. */
@@ -1136,6 +1151,8 @@ async function postGroupCard(
     await transcript.deleteUnpackCards(conversationId, { _id: messageId })
     await forget()
     giveSlotBack()
+    // A status read while the post was briefly in Group Chat may have said it was there
+    runInBackground(announceGroupChatStatuses(conversationId, card.chunkIds), `announcing removed post ${messageId}`)
     if (!chunksSaved) throw transcriptGone()
     return false
   }

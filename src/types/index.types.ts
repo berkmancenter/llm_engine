@@ -432,7 +432,7 @@ export interface UnpackAskedPassage {
 
 export interface UnpackGroupPostEvent {
   chunkId: string
-  status: UnpackGroupChatStatus
+  status: UnpackGroupChatStatus | null
 }
 
 export interface UnpackPreviewExplanation {

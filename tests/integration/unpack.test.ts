@@ -34,8 +34,13 @@ const { default: messageService } = await import('../../src/services/message.ser
 const { default: moderationService } = await import('../../src/services/moderation.service.js')
 const { default: schedule } = await import('../../src/jobs/schedule.js')
 const { default: JobHandlers } = await import('../../src/jobs/handlers/index.js')
-const { UNPACK_GROUP_CHAT_POST_WINDOW_MS, UNPACK_MODEL_CALLS_PER_MINUTE, UNPACK_TIMING, settleBackgroundUnpacks } =
-  await import('../../src/services/unpack.service.js')
+const {
+  default: unpackService,
+  UNPACK_GROUP_CHAT_POST_WINDOW_MS,
+  UNPACK_MODEL_CALLS_PER_MINUTE,
+  UNPACK_TIMING,
+  settleBackgroundUnpacks
+} = await import('../../src/services/unpack.service.js')
 const { default: transcript } = await import('../../src/agents/helpers/transcript.js')
 const { default: pick } = await import('../../src/utils/pick.js')
 const { UNPACK_MAX_PASSAGES, UNPACK_PASSAGE_MAX_CHARACTERS } = await import('../../src/agents/helpers/unpackPassage.js')
@@ -2687,6 +2692,39 @@ function groupPostEvents() {
 
 const moderatorAccount = async () => (await User.findById(userOne._id))!
 
+/**
+ * Lets the first Group Chat status lookup read the database at once but return only after `release` is called, so a
+ * test can change the database while that lookup's result is out of date.
+ */
+function holdFirstStatusRead() {
+  const find = Message.find.bind(Message)
+  let held = false
+  let markRead!: () => void
+  let release!: () => void
+  const read = new Promise<void>((resolve) => {
+    markRead = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  jest.spyOn(Message, 'find').mockImplementation(((filter: any, ...rest: any[]) => {
+    const query = find(filter, ...rest)
+    const lookup = filter?.$and?.[0]
+    if (held || !lookup?.['body.chunkIds'] || lookup['body.destination'] !== 'groupChat' || lookup._id) return query
+    held = true
+    const exec = query.exec.bind(query)
+    query.exec = async () => {
+      const rows = await exec()
+      markRead()
+      await released
+      return rows
+    }
+    return query
+  }) as typeof Message.find)
+  return { read, release }
+}
+
 describe('GET /v1/unpack/:conversationId/asked-passages', () => {
   it('lists the chunks 2 or more people sent asks about, most asked first, with counts and no askers', async () => {
     const { conversation, berkie } = await createEvent()
@@ -2971,6 +3009,107 @@ describe('the unpack:groupPost live event', () => {
     await moderationService.hideMessage(message._id.toString(), await moderatorAccount())
 
     expect(groupPostEvents()).toEqual([])
+  })
+
+  it('says a chunk is posted while any post about it is visible, even once a later post about it is hidden', async () => {
+    const { conversation, berkie } = await createEvent()
+    const passcode = await addModeratorChannel(conversation)
+    await letEveryoneSend(conversation, berkie)
+    const { quoted } = await seedTranscript(conversation)
+    await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+    const moderator = await moderatorAccount()
+    await moderationService.hideUserMessages(conversation._id.toString(), participant._id.toString(), moderator)
+    const later = await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+    await share(conversation, later, userTwoAccessToken).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+    jest.mocked(websocketGateway.broadcast).mockClear()
+
+    await moderationService.unhideUserMessages(conversation._id.toString(), participant._id.toString(), moderator)
+    await moderationService.hideUserMessages(conversation._id.toString(), userTwo._id.toString(), moderator)
+
+    const status = { chunkId: quoted._id.toString(), status: 'posted' }
+    expect(groupPostEvents().map(({ data }) => data)).toEqual([status, status])
+    const res = await askedPassages(conversation, `moderator,${passcode}`).expect(httpStatus.OK)
+    expect(res.body.passages.map((passage) => pick(passage, ['chunkId', 'groupChat']))).toEqual([
+      { chunkId: quoted._id.toString(), groupChat: 'posted' }
+    ])
+  })
+
+  it("tells the moderator channel that a hidden participant's new share is hidden", async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    await moderationService.hideUserMessages(
+      conversation._id.toString(),
+      participant._id.toString(),
+      await moderatorAccount()
+    )
+    jest.mocked(websocketGateway.broadcast).mockClear()
+
+    await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+
+    expect(groupPostEvents().map(({ data }) => data)).toEqual([{ chunkId: quoted._id.toString(), status: 'hidden' }])
+  })
+
+  it('still hides the post when telling the moderator channel fails, and logs why', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+    const [post] = await cardsIn(groupChat)
+    const failure = new Error('lost the database connection')
+    jest.spyOn(unpackService, 'announceGroupPostVisibility').mockRejectedValue(failure)
+    const logError = jest.spyOn(logger, 'error').mockImplementation(() => logger)
+
+    await moderationService.hideMessage(post._id.toString(), await moderatorAccount())
+
+    expect((await Message.findById(post._id))!.hiddenByAdmin).toBe(true)
+    expect(logError).toHaveBeenCalledWith(expect.stringContaining('Unpacker Group Chat status'), failure)
+  })
+
+  it('sends the newest status last when an earlier status check is still running as a moderator hides the post', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+    const [post] = await cardsIn(groupChat)
+    const earlierCheck = holdFirstStatusRead()
+    jest.mocked(websocketGateway.broadcast).mockClear()
+
+    const announcing = unpackService.announceGroupPostVisibility(conversation._id, [post._id.toString()])
+    await earlierCheck.read
+    const hiding = moderationService.hideMessage(post._id.toString(), await moderatorAccount())
+    setTimeout(earlierCheck.release, 300)
+    await Promise.all([announcing, hiding])
+
+    expect(groupPostEvents().at(-1)!.data).toEqual({ chunkId: quoted._id.toString(), status: 'hidden' })
+  })
+
+  it('tells the moderator channel a chunk has no post once a post that lost to another writer is removed', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    const post = messageService.newMessageHandler
+    jest.spyOn(messageService, 'newMessageHandler').mockImplementationOnce(async (...args) => {
+      const saved = await post(...args)
+      await UnpackGroupPost.deleteMany({})
+      await UnpackGroupPost.create({
+        conversation: conversation._id,
+        ask: new mongoose.Types.ObjectId(),
+        chunkIds: [quoted._id],
+        message: new mongoose.Types.ObjectId(),
+        status: 'posted'
+      })
+      return saved
+    })
+    jest.spyOn(websocketGateway, 'broadcastMessagesDeleted').mockResolvedValue(undefined)
+
+    await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+
+    expect(groupPostEvents().map(({ data }) => data)).toEqual([{ chunkId: quoted._id.toString(), status: null }])
   })
 })
 
