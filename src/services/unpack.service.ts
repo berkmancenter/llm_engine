@@ -254,8 +254,8 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
 
 // A card never holds the visual
 function cardToPreview(card: UnpackExplanation & { headline: string; range: UnpackRange }): UnpackPreviewExplanation {
-  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
-  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
+  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, headline } = card
+  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, headline, visual: null }
 }
 
 /**
@@ -432,7 +432,6 @@ function sharedFields(explanation: ReadyUnpackPassageExplanation) {
     quote: explanation.quote,
     whatTheyreSaying: explanation.whatTheyreSaying,
     whyItMatters: explanation.whyItMatters,
-    terms: explanation.terms ?? [],
     headline: explanation.headline
   }
 }
@@ -511,6 +510,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
   )
   if (!ask) return
   const card = toCard(explanation, 'privateChat')
+  if (ask.sentAt) card.requestedAt = ask.sentAt.toISOString()
   // eslint-disable-next-line no-use-before-define
   if (await isSharingDisabled(ask.conversation, card, ask.user)) card.sharingDisabled = true
   try {
@@ -719,8 +719,8 @@ const sendPassage = async (
   if (ask.status === 'previewed') {
     if (await needsModelCall(passage.key)) await enforceModelCallLimit(ask)
     const stored = await UnpackRequest.updateOne(
-      { _id: ask._id, status: 'previewed' },
-      { $addToSet: { destinations: destination } }
+      { _id: ask._id, status: 'previewed', destinations: { $ne: destination } },
+      { $push: { destinations: destination }, $set: { sentAt: new Date() } }
     )
     storedDestination = stored.modifiedCount === 1
     // Claimed after the destination is stored, so any write that finishes or fails from now on includes this ask
@@ -822,7 +822,7 @@ const finishPendingAsk = async (askId: string, attempt: number) => {
 // The post carries the participant's name, so the footer says the words are the assistant's, not theirs
 function toGroupChatCard(card: UnpackExplanation, assistant, pseudonym: string): UnpackExplanation {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { groupChatShare, sharingDisabled: _sharingDisabled, ...shared } = card
+  const { groupChatShare, sharingDisabled: _sharingDisabled, requestedAt: _requestedAt, ...shared } = card
   const footer = `${pseudonym} shared this explanation from ${assistant.agentConfig.botName}.`
   return { ...shared, destination: 'groupChat', footer, text: `${card.text}\n\n${footer}` }
 }

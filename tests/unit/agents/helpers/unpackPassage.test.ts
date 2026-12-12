@@ -23,6 +23,7 @@ const {
   describeUnpackCard,
   explainPassage,
   getPassageContext,
+  toPlainText,
   toSharedChatText,
   UNPACK_CONTEXT_AFTER_SECONDS,
   UNPACK_CONTEXT_BEFORE_SECONDS,
@@ -326,12 +327,6 @@ describe('explainPassage', () => {
   const sections = {
     whatTheyreSaying: 'Missing the target uses up the budget for mistakes.',
     whyItMatters: 'It explains why feature work stops.',
-    terms: [
-      { term: 'SLO', text: 'A reliability target.' },
-      { term: 'error budget', text: 'How much failure is allowed.' },
-      { term: 'SRE', text: 'Engineers who keep services running.' },
-      { term: 'toil', text: 'Repetitive manual work.' }
-    ],
     headline: "What the speaker meant by 'error budget'",
     visual: null
   }
@@ -364,14 +359,30 @@ describe('explainPassage', () => {
     expect(inputs).toMatchObject({ before: '(none)', after: '(none)' })
   })
 
-  it('keeps at most three terms', async () => {
+  it('asks the AI model only for the sections the card shows, with no list of terms', async () => {
     const passage = buildPassage(transcript, range(middle, 0, middle, 4))
 
     const result = await explainPassage({}, { topic: 'Reliability engineering', passage, before: '', after: '' })
 
-    expect(result.terms.map(({ term }) => term)).toEqual(['SLO', 'error budget', 'SRE'])
-    expect(result.headline).toBe(sections.headline)
-    expect(result.visual).toBeNull()
+    const [, systemPrompt, , , , schema] = mockGetChatPromptResponse.mock.calls[0]
+    expect(Object.keys(schema.shape)).toEqual(['whatTheyreSaying', 'whyItMatters', 'headline', 'visual'])
+    expect(systemPrompt).not.toMatch(/^- terms:/m)
+    expect(result).toEqual(sections)
+  })
+})
+
+describe('toPlainText', () => {
+  it('writes only the plain words and why it matters, even for an explanation saved with terms', () => {
+    const savedBeforeTermsWereDropped = {
+      whatTheyreSaying: 'Missing the target uses up the budget for mistakes.',
+      whyItMatters: 'It explains why feature work stops.',
+      terms: [{ term: 'SLO', text: 'A reliability target.' }]
+    }
+
+    expect(toPlainText(savedBeforeTermsWereDropped)).toBe(
+      "What they're saying: Missing the target uses up the budget for mistakes.\n\n" +
+        'Why it matters here: It explains why feature work stops.'
+    )
   })
 })
 

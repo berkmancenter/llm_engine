@@ -53,7 +53,6 @@ const SECOND = 1000
 const sections = {
   whatTheyreSaying: 'Missing the reliability target uses up the budget for mistakes.',
   whyItMatters: 'It explains why feature work stops next.',
-  terms: [{ term: 'error budget', text: 'How much failure a service is allowed.' }],
   headline: "What the speaker meant by 'error budget'",
   visual: null
 }
@@ -1046,6 +1045,46 @@ describe('POST /v1/unpack/:conversationId/send', () => {
     expect(ask!.answerMessage!.toString()).toBe(res.body.messageId)
   })
 
+  it('leaves terms out of the preview, the card and its text, even for an explanation saved with them', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await UnpackPassageExplanation.collection.updateMany(
+      {},
+      { $set: { terms: [{ term: 'SLO', text: 'A reliability target.' }] } }
+    )
+
+    const again = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+
+    const [card] = await cardsIn(privateChat)
+    expect(again.body.explanation).not.toHaveProperty('terms')
+    expect(card.body).not.toHaveProperty('terms')
+    expect((card.body as Record<string, string>).text).not.toContain('Terms in this passage')
+  })
+
+  it('stamps the card with when the participant pressed Send, not when the card was posted', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const modelCall = deferred()
+    mockGetChatPromptResponse.mockReturnValue(modelCall.promise)
+
+    const before = Date.now()
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    const answered = Date.now()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    modelCall.resolve(sections)
+    await settleBackgroundUnpacks()
+
+    const [card] = await cardsIn(privateChat)
+    const requestedAt = new Date((card.body as Record<string, string>).requestedAt).getTime()
+    expect(requestedAt).toBeGreaterThanOrEqual(before)
+    expect(requestedAt).toBeLessThanOrEqual(answered)
+    expect(card.createdAt!.getTime()).toBeGreaterThan(answered)
+  })
+
   it('posts only once when the participant sends the same passage twice', async () => {
     const { conversation, privateChat } = await createEvent()
     const { quoted } = await seedTranscript(conversation)
@@ -1514,6 +1553,18 @@ describe('POST /v1/unpack/:conversationId/share', () => {
       footer,
       text: expect.stringContaining(`\n\n${footer}`)
     })
+  })
+
+  it('leaves the request time off the Group Chat post, since the room never sees the request', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+
+    const [post] = await cardsIn(groupChat)
+    expect(((await Message.findById(cardId))!.body as Record<string, string>).requestedAt).toEqual(expect.any(String))
+    expect(post.body).not.toHaveProperty('requestedAt')
   })
 
   it('gives chat adapters the shared card as short plain text, not the card itself', async () => {

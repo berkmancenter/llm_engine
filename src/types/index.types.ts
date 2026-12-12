@@ -327,11 +327,6 @@ export interface UnpackPassage {
   quote: string
 }
 
-export interface UnpackTerm {
-  term: string
-  text: string
-}
-
 export interface UnpackVisual {
   description: string
   altText: string
@@ -341,7 +336,6 @@ export interface UnpackVisual {
 export interface UnpackPassageSections {
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline: string
   visual: UnpackVisual | null
 }
@@ -368,6 +362,8 @@ export interface IUnpackRequest {
   range?: IUnpackStoredRange
   requestMessage?: mongoose.Types.ObjectId
   answerMessage?: mongoose.Types.ObjectId
+  // When the participant first sent it to Private Chat, which the card shows on their request
+  sentAt?: Date
   // Set with status `sent` before the card is saved, and removed once it is, so counts skip a post that may yet fail
   postingCard?: boolean
   createdAt?: Date
@@ -427,7 +423,6 @@ export interface UnpackPreviewExplanation {
   quote: string
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline: string
   visual: UnpackVisual | null
 }
@@ -448,9 +443,10 @@ export interface UnpackExplanation {
   quote: string
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline?: string
   range?: UnpackRange
+  // Only on Private Chat cards: when the participant pressed Send, which can be well before the card posted
+  requestedAt?: string
   // Only on Group Chat posts: says who shared it, or why the assistant posted it
   footer?: string
   // Only on the assistant's own Group Chat posts: how many people had asked when it posted

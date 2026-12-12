@@ -68,7 +68,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     return { passage, sections }
   }
 
-  it('explains only the widened passage, names its terms, and writes a headline', async () => {
+  it('explains only the widened passage and writes a headline', async () => {
     const chunk = chunkAt(
       'If you burn through your error budget, feature work stops until reliability recovers. Lunch is at noon.',
       40
@@ -84,8 +84,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.whatTheyreSaying.split(/(?<=[.!?])\s+/).length).toBeLessThanOrEqual(3)
     expect(sections.whyItMatters.length).toBeGreaterThan(0)
     expect(`${sections.whatTheyreSaying} ${sections.whyItMatters}`).not.toMatch(/lunch|noon/i)
-    expect(sections.terms.length).toBeLessThanOrEqual(3)
-    expect(sections.terms.map(({ term }) => term).join(' ')).toMatch(/error budget/i)
+    expect(sections).not.toHaveProperty('terms')
     expect(sections.headline.length).toBeGreaterThan(0)
     expect(sections.headline.split(/\s+/).length).toBeLessThanOrEqual(15)
   })

@@ -23,7 +23,6 @@ export const UNPACK_MAX_PASSAGES = 2
 // "Why it matters" often depends on where the speaker goes next, so the model also sees what follows
 export const UNPACK_CONTEXT_BEFORE_SECONDS = 120
 export const UNPACK_CONTEXT_AFTER_SECONDS = 60
-const UNPACK_MAX_TERMS = 3
 // A shared card mirrored to a plain-text chat such as Zoom leads with the quote, so a long one would bury the explanation
 export const UNPACK_SHARED_QUOTE_MAX_CHARACTERS = 120
 
@@ -35,7 +34,6 @@ export const UNPACK_PASSAGE_SYSTEM_PROMPT = `You help a participant at a live ev
 Write these, in this order:
 - whatTheyreSaying: at most three sentences restating the passage in plain language. Make the first sentence make sense on its own, since it may be shown alone as a preview.
 - whyItMatters: one or two sentences on how the passage connects to the event topic or the speaker's larger point. The transcript after the passage often shows where the speaker was going.
-- terms: at most three specialist terms, acronyms, or named concepts from the passage that a general audience would not know, each with a one or two sentence explanation. Use an empty list when there are none. Skip common words and the names of people, companies, and products.
 - headline: a title under 12 words for sharing the explanation with the room, for example: What the speaker meant by "doctrinal half-life".
 - visual: null, unless a simple chart or diagram would clearly help someone follow the passage, such as a trend over time, a process with steps, a comparison, or a structure. Use null for a definition or an argument. When you include one, give a description an illustrator could draw from, altText describing the finished image for someone who can't see it, and a short caption. Only use numbers the speaker gave.
 
@@ -59,7 +57,6 @@ const UNPACK_PASSAGE_USER_TEMPLATE = `## Event topic:
 const unpackPassageSectionsSchema = z.object({
   whatTheyreSaying: z.string(),
   whyItMatters: z.string(),
-  terms: z.array(z.object({ term: z.string(), text: z.string() })),
   headline: z.string(),
   visual: z.object({ description: z.string(), altText: z.string(), caption: z.string() }).nullable()
 })
@@ -79,14 +76,9 @@ export function isUnpackerEnabled(conversation): boolean {
 
 export function toPlainText({
   whatTheyreSaying,
-  whyItMatters,
-  terms
-}: Pick<UnpackPassageSections, 'whatTheyreSaying' | 'whyItMatters' | 'terms'>): string {
-  const sections = [`What they're saying: ${whatTheyreSaying}`, `Why it matters here: ${whyItMatters}`]
-  if (terms.length > 0) {
-    sections.push(`Terms in this passage:\n${terms.map(({ term, text }) => `- ${term}: ${text}`).join('\n')}`)
-  }
-  return sections.join('\n\n')
+  whyItMatters
+}: Pick<UnpackPassageSections, 'whatTheyreSaying' | 'whyItMatters'>): string {
+  return [`What they're saying: ${whatTheyreSaying}`, `Why it matters here: ${whyItMatters}`].join('\n\n')
 }
 
 function shortenQuote(quote: string) {
@@ -325,7 +317,7 @@ export async function explainPassage(
   const passageLines = formatTranscript(
     passage.pieces.map(({ chunk, text }) => ({ createdAt: chunk.createdAt, body: text }))
   )
-  const sections = await getChatPromptResponse(
+  return getChatPromptResponse(
     llm,
     UNPACK_PASSAGE_SYSTEM_PROMPT,
     UNPACK_PASSAGE_USER_TEMPLATE,
@@ -333,5 +325,4 @@ export async function explainPassage(
     [],
     unpackPassageSectionsSchema
   )
-  return { ...sections, terms: sections.terms.slice(0, UNPACK_MAX_TERMS) }
 }

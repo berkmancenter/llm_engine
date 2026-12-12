@@ -270,18 +270,6 @@ components:
           default: privateChat
           description: Where the explanation is posted.
 
-    UnpackTerm:
-      type: object
-      required:
-        - term
-        - text
-      properties:
-        term:
-          type: string
-        text:
-          type: string
-          description: Plain-language explanation of the term.
-
     UnpackExplanation:
       type: object
       description: >-
@@ -299,7 +287,6 @@ components:
         - quote
         - whatTheyreSaying
         - whyItMatters
-        - terms
         - text
       properties:
         type:
@@ -336,16 +323,18 @@ components:
           type: string
         whyItMatters:
           type: string
-        terms:
-          type: array
-          description: Specialist terms in the passage. Empty when there are none.
-          items:
-            $ref: '#/components/schemas/UnpackTerm'
         headline:
           type: string
           description: Short title for sharing the explanation with the room. Passage cards only.
         range:
           $ref: '#/components/schemas/UnpackSelection'
+        requestedAt:
+          type: string
+          format: date-time
+          description: >-
+            Private Chat cards only. When the participant pressed Send, for the request bubble drawn above the card.
+            The card can post later, while the explanation is still being written. Missing on cards sent before
+            this field existed; use the message's createdAt then.
         footer:
           type: string
           description: >-
@@ -574,7 +563,6 @@ components:
             - quote
             - whatTheyreSaying
             - whyItMatters
-            - terms
             - headline
             - visual
           properties:
@@ -603,11 +591,6 @@ components:
               type: string
             whyItMatters:
               type: string
-            terms:
-              type: array
-              description: At most three specialist terms. Empty when there are none.
-              items:
-                $ref: '#/components/schemas/UnpackTerm'
             headline:
               type: string
             visual:
