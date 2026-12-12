@@ -62,6 +62,12 @@ const announce = async (conversationId: string, before: HideContext, after: Hide
       await websocketGateway.broadcastNewMessage(message, null, after)
     }
   }
+  try {
+    await unpackService.announceGroupPostVisibility(conversationId, [...newlyHidden, ...newlyVisible])
+  } catch (error) {
+    // The hide is saved and clients were told; only the moderator's Unpacker passage list is out of date
+    logger.error(`Could not announce Unpacker Group Chat status changes in ${conversationId}`, error)
+  }
 }
 
 const loadMessage = async (messageId) => {

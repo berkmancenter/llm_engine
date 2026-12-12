@@ -33,5 +33,12 @@ const sharePassage = {
   })
 }
 
-const unpackValidation = { previewPassage, sendPassage, sharePassage }
+const listAskedPassages = {
+  params,
+  query: Joi.object().keys({
+    channel: Joi.alternatives(Joi.string(), Joi.array().items(Joi.string()))
+  })
+}
+
+const unpackValidation = { previewPassage, sendPassage, sharePassage, listAskedPassages }
 export default unpackValidation

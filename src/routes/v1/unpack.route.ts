@@ -216,4 +216,57 @@ router
   .route('/:conversationId/share')
   .post(auth('createMessage'), validate(unpackValidation.sharePassage), unpackController.sharePassage)
 
+/**
+ * @swagger
+ * /unpack/{conversationId}/asked-passages:
+ *   get:
+ *     summary: List the passages several people asked about
+ *     description: >
+ *       Returns every transcript chunk in the event that 2 or more different people sent an Unpacker ask about,
+ *       with how many asked and whether an Unpacker post about it is in Group Chat. Counts only: it never says who
+ *       asked. Keep the list current with the `unpack:count` event in the transcript channel's room and the
+ *       `unpack:groupPost` event in the moderator channel's room. Returns an empty list when the Unpacker is off.
+ *     tags: [Unpack]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: conversationId
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: channel
+ *         required: true
+ *         description: >
+ *           Channel credential as `<name>,<passcode>`, repeated once per channel. One must be the event's
+ *           moderator channel, e.g. `moderator,ab12cd34`.
+ *         schema:
+ *           type: array
+ *           items:
+ *             type: string
+ *         style: form
+ *         explode: true
+ *     responses:
+ *       200:
+ *         description: The passages, most asked first
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/UnpackAskedPassages'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       403:
+ *         description: >
+ *           No valid moderator passcode was presented (reason moderatorPasscodeRequired). Also returned for an
+ *           event with no moderator channel and for an ID that matches no event, so callers can't probe for events.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/UnpackError'
+ */
+router
+  .route('/:conversationId/asked-passages')
+  .get(auth('getConversation'), validate(unpackValidation.listAskedPassages), unpackController.listAskedPassages)
+
 export default router
