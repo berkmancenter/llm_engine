@@ -23,6 +23,7 @@ const {
   describeUnpackCard,
   explainPassage,
   getPassageContext,
+  isUnpackerEnabled,
   toSharedChatText,
   UNPACK_CONTEXT_AFTER_SECONDS,
   UNPACK_CONTEXT_BEFORE_SECONDS,
@@ -68,6 +69,25 @@ function range(
 function offsetOf(text: string, part: string) {
   return text.indexOf(part)
 }
+
+describe('isUnpackerEnabled', () => {
+  it.each([
+    ['on', true],
+    ['off', false]
+  ])('follows a saved %s', (_label, enabled) => {
+    const event = { conversationType: 'eventAssistant', features: [{ name: 'unpacker', enabled }] }
+
+    expect(isUnpackerEnabled(event)).toBe(enabled)
+  })
+
+  it('follows the event type default, now on, when the event has no saved value', () => {
+    expect(isUnpackerEnabled({ conversationType: 'eventAssistant', features: [] })).toBe(true)
+  })
+
+  it('stays off for a conversation type without the Unpacker', () => {
+    expect(isUnpackerEnabled({ conversationType: 'communityRoom', features: [] })).toBe(false)
+  })
+})
 
 describe('buildPassage', () => {
   describe('widening to whole sentences', () => {

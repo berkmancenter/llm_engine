@@ -42,9 +42,9 @@ describe('ConversationType feature definitions', () => {
 describe('eventAssistant unpacker feature', () => {
   const unpacker = conversationTypes.eventAssistant.features?.find((f) => f.name === 'unpacker')
 
-  test('exists and starts off so unfinished Unpacker work stays hidden', () => {
+  test('exists and starts on, since it replaces the jargon filter for new events', () => {
     expect(unpacker).toBeDefined()
-    expect(unpacker!.default).toBe(false)
+    expect(unpacker!.default).toBe(true)
   })
 
   test('is organizer-controlled, since the server reads only the event setting and participants have no switch', () => {

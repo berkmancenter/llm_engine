@@ -288,7 +288,7 @@ const eventAssistant: ConversationType = {
       description: 'Lets participants ask the assistant to explain what the speaker just said in plain language.',
       category: 'assistant',
       userControlled: false,
-      default: false,
+      default: true,
       agents: [],
       respondingAgent: 'eventAssistant',
       properties: []
