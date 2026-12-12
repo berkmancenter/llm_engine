@@ -36,6 +36,14 @@ describe('save-unpacker-off-for-older-events migration', () => {
     expect(await featuresOf(_id)).toEqual([{ name: 'unpacker', enabled: false }])
   })
 
+  it('saves it as off on an event whose features list is null', async () => {
+    const _id = await insertEvent({ features: null })
+
+    await migration.up(params())
+
+    expect(await featuresOf(_id)).toEqual([{ name: 'unpacker', enabled: false }])
+  })
+
   it('leaves an event that already has a saved value alone', async () => {
     const _id = await insertEvent({ features: [{ name: 'unpacker', enabled: true }] })
 

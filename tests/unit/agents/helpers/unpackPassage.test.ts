@@ -80,7 +80,7 @@ describe('isUnpackerEnabled', () => {
     expect(isUnpackerEnabled(event)).toBe(enabled)
   })
 
-  it('follows the event type default, now on, when the event has no saved value', () => {
+  it('follows the event type default, which is on, when the event has no saved value', () => {
     expect(isUnpackerEnabled({ conversationType: 'eventAssistant', features: [] })).toBe(true)
   })
 

@@ -14,10 +14,11 @@ import adapterService from '../adapter.service.js'
 import channelService from '../channel.service.js'
 import { ConversationDocument } from '../../models/conversation.model.js'
 import { TopicDocument } from '../../models/topic.model.js'
-import { getConversationType } from '../../conversations/index.js'
+import { getConversationType, isFeatureEnabled } from '../../conversations/index.js'
 import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
+import type { Feature, FeatureConfig } from '../../types/index.types.js'
 import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
 import resolveConversationType from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
@@ -360,6 +361,14 @@ const createConversationFromType = async (params, user, { allowDraft = false } =
   })
 }
 
+// A left-out feature is saved as off, as at creation, so it can't fall back to a type default that is on
+const withMissingFeaturesOff = (features: Feature[], featureDefs: FeatureConfig[] = []): Feature[] => [
+  ...features,
+  ...featureDefs
+    .filter(({ name }) => !features.some((feature) => feature.name === name))
+    .map(({ name }) => ({ name, enabled: false }))
+]
+
 /**
  * Update a conversation
  * @param {Object} conversationBody
@@ -471,7 +480,8 @@ const updateConversation = async (conversationBody, user) => {
   }
 
   if (incomingFeatures !== undefined) {
-    conversationDoc.features = incomingFeatures
+    const featureDefs = getConversationType(type ?? conversationDoc.conversationType ?? '')?.features
+    conversationDoc.features = withMissingFeaturesOff(incomingFeatures, featureDefs)
     conversationDoc.markModified('features') // Mongoose won't detect changes inside a Mixed array without this
 
     /* When features change without a type change, reconcile agents to match. Type changes
@@ -1119,17 +1129,10 @@ const getFeatures = async (conversationId: string) => {
   // defaults to the conversation type's bot name if the conversation's bot name was not found
   const botName = conv.properties?.botName || convType.properties?.find((prop) => prop.name === 'botName')?.default
 
-  const storedFeatures = conv.features
-  const allFeatures = convType.features
-
-  /* Merge enabled state onto every feature definition:
-     - stored record present → use record.enabled (defaults to true if field absent)
-     - no record → fall back to feature.default (backward compat for pre-existing conversations) */
-  const featuresWithState = allFeatures.map((feature) => {
-    const record = storedFeatures?.find((sf) => sf.name === feature.name)
-    const enabled = record !== undefined ? record.enabled !== false : feature.default
-    return { ...feature, enabled }
-  })
+  const featuresWithState = convType.features.map((feature) => ({
+    ...feature,
+    enabled: isFeatureEnabled(conv, feature.name)
+  }))
   return {
     conversationType: conv.conversationType,
     conversationBotName: botName,

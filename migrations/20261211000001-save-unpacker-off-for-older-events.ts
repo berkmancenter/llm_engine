@@ -1,14 +1,17 @@
 import type { MigrationFn } from 'umzug'
 import type { MigrationContext } from './context.js'
 
-/* The Unpacker now starts on, and an event with no saved value for it follows that default. Events made before the
-   switch existed have no saved value, but they were created with it off and should stay that way, so this saves it. */
+/* An event with no saved Unpacker value follows the type default, which is on. Events made before the switch existed
+   have no saved value but were created with it off, so this saves "off" on them. */
 const eventsWithoutUnpackerValue = { conversationType: 'eventAssistant', 'features.name': { $ne: 'unpacker' } }
 
 export const up: MigrationFn<MigrationContext> = async ({ context: { db } }) => {
   const result = await db
-    .collection<{ features: { name: string; enabled: boolean }[] }>('conversations')
-    .updateMany(eventsWithoutUnpackerValue, { $push: { features: { name: 'unpacker', enabled: false } } })
+    .collection('conversations')
+    // A pipeline rather than $push, which fails on a features field that is null
+    .updateMany(eventsWithoutUnpackerValue, [
+      { $set: { features: { $concatArrays: [{ $ifNull: ['$features', []] }, [{ name: 'unpacker', enabled: false }]] } } }
+    ])
   return result.modifiedCount
 }
 

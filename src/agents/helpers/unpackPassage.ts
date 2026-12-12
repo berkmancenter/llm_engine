@@ -1,7 +1,7 @@
 import httpStatus from 'http-status'
 import mongoose from 'mongoose'
 import { z } from 'zod'
-import { getConversationType } from '../../conversations/index.js'
+import { isFeatureEnabled } from '../../conversations/index.js'
 import ApiError from '../../utils/ApiError.js'
 import { findMessages } from '../../utils/messageVisibility.js'
 import { getChatPromptResponse } from './llmChain.js'
@@ -72,12 +72,8 @@ const ENDS_WITH_ABBREVIATION =
   /(?:\b(?:Dr|Mr|Mrs|Ms|Prof|St|Jr|Sr|Gen|Sen|Rep|Gov|vs|cf)\.|\b(?:e\.g|i\.e)\.|\b(?:[A-Z]\.){2,})\s*$/
 const isSpace = (character: string) => /\s/.test(character)
 
-// Events made before the switch existed were given a saved "off" by a migration, so a missing value means a new event
 export function isUnpackerEnabled(conversation): boolean {
-  const feature = conversation.features?.find((f) => f.name === 'unpacker')
-  if (feature) return feature.enabled !== false
-  const conversationType = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
-  return conversationType?.features?.find(({ name }) => name === 'unpacker')?.default === true
+  return isFeatureEnabled(conversation, 'unpacker')
 }
 
 export function toPlainText({

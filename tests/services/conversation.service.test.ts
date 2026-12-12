@@ -6,6 +6,7 @@ import { insertUsers, registeredUser } from '../fixtures/user.fixture.js'
 import { insertTopics, newPublicTopic, newPrivateTopic } from '../fixtures/topic.fixture.js'
 import conversationService from '../../src/services/conversation.service/index.js'
 import { Feature } from '../../src/types/index.types.js'
+import { isUnpackerEnabled } from '../../src/agents/helpers/unpackPassage.js'
 import { Agent, Adapter, Conversation, Topic, Channel, ConversationMembership } from '../../src/models/index.js'
 import { setConversationTypes, resetConversationTypes, getAllConversationTypes } from '../../src/conversations/index.js'
 import ApiError from '../../src/utils/ApiError.js'
@@ -2129,8 +2130,7 @@ describe('Conversation service methods', () => {
       )
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].name).toBe('moderatorSupport')
+      expect(features.find((f) => f.name === 'moderatorSupport')).toEqual({ name: 'moderatorSupport', config: {} })
     })
 
     test('should update existing features in the database when sub-properties change', async () => {
@@ -2151,11 +2151,26 @@ describe('Conversation service methods', () => {
       )
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].config?.minContributionInterval).toBe(15)
+      expect(features.find((f) => f.name === 'moderatorSupport')?.config?.minContributionInterval).toBe(15)
     })
 
-    test('should clear features in the database when updated to an empty array', async () => {
+    test('saves a feature the update leaves out as off, so it cannot fall back to a default that is on', async () => {
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), features: [{ name: 'unpacker', enabled: false }] },
+        registeredUser
+      )
+
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), features: [{ name: 'moderatorSupport', enabled: true }] },
+        registeredUser
+      )
+
+      const updated = await Conversation.findById(conversation._id)
+      expect(updated!.features).toContainEqual({ name: 'unpacker', enabled: false })
+      expect(isUnpackerEnabled(updated)).toBe(false)
+    })
+
+    test('should save every feature as off when updated to an empty array', async () => {
       // First add a feature
       await conversationService.updateConversation(
         { id: conversation._id.toString(), features: [{ name: 'moderatorSupport', config: {} }] },
@@ -2166,7 +2181,9 @@ describe('Conversation service methods', () => {
       await conversationService.updateConversation({ id: conversation._id.toString(), features: [] }, registeredUser)
 
       const updated = await Conversation.findById(conversation._id)
-      expect(updated!.features).toHaveLength(0)
+      const features = updated!.features as Feature[]
+      expect(features.length).toBeGreaterThan(0)
+      expect(features.every((f) => f.enabled === false)).toBe(true)
     })
 
     test('should persist the updated conversationType when the type changes', async () => {
@@ -2465,9 +2482,7 @@ describe('Conversation service methods', () => {
 
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].name).toBe('moderatorSupport')
-      expect(features[0].enabled).toBe(false)
+      expect(features.find((f) => f.name === 'moderatorSupport')?.enabled).toBe(false)
     })
 
     /* Fix #5: switching to a conversation type that doesn't support the event's

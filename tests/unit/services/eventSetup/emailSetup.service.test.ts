@@ -537,7 +537,8 @@ describe('emailSetup.service', () => {
       expect(conversation!.features).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ name: 'moderatorSupport', enabled: true }),
-          expect.objectContaining({ name: 'seriesHistory', enabled: false })
+          expect.objectContaining({ name: 'seriesHistory', enabled: false }),
+          expect.objectContaining({ name: 'unpacker', enabled: true })
         ])
       )
     })

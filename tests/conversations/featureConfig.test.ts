@@ -1,5 +1,5 @@
 import agentTypes from '../../src/agents/index.js'
-import conversationTypes from '../../src/conversations/index.js'
+import conversationTypes, { isFeatureEnabled } from '../../src/conversations/index.js'
 import { FeatureConfig } from '../../src/types/index.types.js'
 
 const VALID_CATEGORIES = ['assistant', 'group-chat', 'transcript', 'resources'] as const
@@ -42,7 +42,7 @@ describe('ConversationType feature definitions', () => {
 describe('eventAssistant unpacker feature', () => {
   const unpacker = conversationTypes.eventAssistant.features?.find((f) => f.name === 'unpacker')
 
-  test('exists and starts on, since it replaces the jargon filter for new events', () => {
+  test('exists and starts on', () => {
     expect(unpacker).toBeDefined()
     expect(unpacker!.default).toBe(true)
   })
@@ -62,7 +62,7 @@ describe('eventAssistant unpacker feature', () => {
   })
 })
 
-describe('eventAssistant jargon filter removal', () => {
+describe('eventAssistant has no jargon filter', () => {
   test('offers no jargon filter feature, since the Unpacker explains terms', () => {
     const names = conversationTypes.eventAssistant.features!.map((f) => f.name)
     expect(names).not.toContain('jargonFilter')
@@ -72,5 +72,26 @@ describe('eventAssistant jargon filter removal', () => {
     const agentNames = conversationTypes.eventAssistant.agents!.map((a) => a.name)
     expect(agentNames).not.toContain('jargonFilterAgent')
     expect(Object.keys(agentTypes)).not.toContain('jargonFilterAgent')
+  })
+})
+
+describe('isFeatureEnabled', () => {
+  it.each([
+    ['on', true],
+    ['off', false]
+  ])('follows a saved %s', (_label, enabled) => {
+    const event = { conversationType: 'eventAssistant', features: [{ name: 'seriesHistory', enabled }] }
+
+    expect(isFeatureEnabled(event, 'seriesHistory')).toBe(enabled)
+  })
+
+  it.each(['seriesHistory', 'unpacker'])('follows the type default for %s when the event has no saved value', (name) => {
+    const featureDefault = conversationTypes.eventAssistant.features!.find((feature) => feature.name === name)!.default
+
+    expect(isFeatureEnabled({ conversationType: 'eventAssistant', features: [] }, name)).toBe(featureDefault)
+  })
+
+  it('is off for a feature the conversation type does not have', () => {
+    expect(isFeatureEnabled({ conversationType: 'communityRoom', features: [] }, 'unpacker')).toBe(false)
   })
 })
