@@ -289,13 +289,23 @@ async function findSentCard(conversationId: mongoose.Types.ObjectId, user, passa
   return { ask, card, explanation: cardToPreview({ ...body, headline, range }) }
 }
 
-/** The asks that count toward a chunk's askers. Catch me up asks are left out: nobody picked those passages. */
-const countedAsks = (conversationId: mongoose.Types.ObjectId) => ({
-  conversation: conversationId,
-  mode: 'passage',
-  status: 'sent',
-  postingCard: { $ne: true }
-})
+/**
+ * The different people who sent an ask touching each chunk, for every chunk in the event or only `chunkIds`. Catch me
+ * up asks are left out: nobody picked those passages.
+ */
+function findAskerGroups(
+  conversationId: mongoose.Types.ObjectId,
+  chunkIds?: mongoose.Types.ObjectId[]
+): Promise<UnpackAskerGroup[]> {
+  const onlyTheseChunks = chunkIds ? [{ $match: { chunkIds: { $in: chunkIds } } }] : []
+  return UnpackRequest.aggregate([
+    { $match: { conversation: conversationId, mode: 'passage', status: 'sent', postingCard: { $ne: true } } },
+    ...onlyTheseChunks,
+    { $unwind: '$chunkIds' },
+    ...onlyTheseChunks,
+    { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } }
+  ])
+}
 
 /** How many different people sent an ask touching each chunk, and whether `userId` is one of them. */
 async function countAskers(
@@ -303,12 +313,7 @@ async function countAskers(
   chunkIds: mongoose.Types.ObjectId[],
   userId?: mongoose.Types.ObjectId
 ): Promise<UnpackAskCount[]> {
-  const groups: UnpackAskerGroup[] = await UnpackRequest.aggregate([
-    { $match: { ...countedAsks(conversationId), chunkIds: { $in: chunkIds } } },
-    { $unwind: '$chunkIds' },
-    { $match: { chunkIds: { $in: chunkIds } } },
-    { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } }
-  ])
+  const groups = await findAskerGroups(conversationId, chunkIds)
   return chunkIds.map((chunkId) => {
     const users = groups.find(({ _id }) => _id.equals(chunkId))?.users ?? []
     return {
@@ -1398,13 +1403,9 @@ const listAskedPassages = async (
     throw moderatorPasscodeRequired()
   }
   if (!isUnpackerEnabled(conversation)) return { passages: [] }
-  const groups: { _id: mongoose.Types.ObjectId; count: number }[] = await UnpackRequest.aggregate([
-    { $match: countedAsks(conversation._id) },
-    { $unwind: '$chunkIds' },
-    { $group: { _id: '$chunkIds', users: { $addToSet: '$user' } } },
-    { $project: { count: { $size: '$users' } } },
-    { $match: { count: { $gte: UNPACK_MODERATOR_LIST_ASKERS } } }
-  ])
+  const groups = (await findAskerGroups(conversation._id)).filter(
+    ({ users }) => users.length >= UNPACK_MODERATOR_LIST_ASKERS
+  )
   if (groups.length === 0) return { passages: [] }
   const chunks: UnpackTranscriptChunk[] = await findMessages(
     conversation._id,
@@ -1416,7 +1417,7 @@ const listAskedPassages = async (
     conversation._id,
     chunks.map(({ _id }) => _id.toString())
   )
-  const countOf = new Map(groups.map(({ _id, count }) => [_id.toString(), count]))
+  const countOf = new Map(groups.map(({ _id, users }) => [_id.toString(), users.length]))
   const passages = chunks.map(({ _id, body, createdAt }) => ({
     chunkId: _id.toString(),
     createdAt: createdAt.toISOString(),
