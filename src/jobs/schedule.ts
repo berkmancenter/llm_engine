@@ -155,7 +155,7 @@ const schedule = {
   unpackPendingAsk: async (runAt: Date, data: { askId: string; attempt: number }) => {
     await agenda.schedule(runAt, 'unpackPendingAsk', data)
   },
-  unpackVisualCheck: async (runAt: Date, data: { cardId: string }) => {
+  unpackVisualCheck: async (runAt: Date, data: { cardId: string; conversationId: string }) => {
     await agenda.schedule(runAt, 'unpackVisualCheck', data)
   }
 }

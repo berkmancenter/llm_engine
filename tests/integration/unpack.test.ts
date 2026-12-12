@@ -2996,7 +2996,8 @@ describe('visuals drawn for sent explanations', () => {
   })
 
   describe('the check scheduled for each card that expects a visual', () => {
-    const runVisualCheck = (cardId: string) => JobHandlers.unpackVisualCheck({ attrs: { data: { cardId } } })
+    const runVisualCheck = (conversation, cardId: string) =>
+      JobHandlers.unpackVisualCheck({ attrs: { data: { cardId, conversationId: conversation._id.toString() } } })
 
     it('is scheduled after the drawing deadline', async () => {
       const { conversation } = await createEvent()
@@ -3005,7 +3006,10 @@ describe('visuals drawn for sent explanations', () => {
 
       const cardId = await cardFor(conversation, selectionIn(quoted))
 
-      expect(schedule.unpackVisualCheck).toHaveBeenCalledWith(expect.any(Date), { cardId })
+      expect(schedule.unpackVisualCheck).toHaveBeenCalledWith(expect.any(Date), {
+        cardId,
+        conversationId: conversation._id.toString()
+      })
       const [runAt] = jest.mocked(schedule.unpackVisualCheck).mock.calls[0]
       expect(runAt.getTime() - before).toBeGreaterThan(UNPACK_TIMING.visualDeadlineMs)
     })
@@ -3019,7 +3023,7 @@ describe('visuals drawn for sent explanations', () => {
       const cardId = await askedCardId(sent.body.askId)
       await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
 
-      await runVisualCheck(cardId)
+      await runVisualCheck(conversation, cardId)
       drawing.resolve(drawnImage)
       await settleBackgroundUnpacks()
 
@@ -3033,7 +3037,7 @@ describe('visuals drawn for sent explanations', () => {
       const { quoted } = await seedTranscript(conversation)
       const cardId = await cardFor(conversation, selectionIn(quoted))
 
-      await runVisualCheck(cardId)
+      await runVisualCheck(conversation, cardId)
 
       const visuals = await visualsIn(privateChat)
       expect(visuals).toHaveLength(1)
@@ -3050,7 +3054,7 @@ describe('visuals drawn for sent explanations', () => {
       await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
       await transcript.deleteUnpackCards(conversation._id, { _id: cardId })
 
-      await runVisualCheck(cardId)
+      await runVisualCheck(conversation, cardId)
       drawing.resolve(drawnImage)
       await settleBackgroundUnpacks()
 

@@ -576,7 +576,8 @@ async function drawVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, v
 async function startVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, visual: UnpackVisual, quote: string) {
   try {
     await schedule.unpackVisualCheck(new Date(Date.now() + UNPACK_TIMING.visualCheckDelayMs), {
-      cardId: cardId.toString()
+      cardId: cardId.toString(),
+      conversationId: event.conversation._id.toString()
     })
   } catch (error) {
     logger.error(`unpack: could not schedule the visual check for card ${cardId}`, error)
@@ -585,14 +586,11 @@ async function startVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, 
 }
 
 /** Posts the failure note for a card whose visual never arrived. Does nothing once the card has one, or is gone. */
-const finishVisual = async (cardId: string) => {
-  const card = await Message.findById(cardId)
-    .select('conversation')
-    .lean<{ _id: mongoose.Types.ObjectId; conversation: mongoose.Types.ObjectId }>()
-  if (!card) return
-  const event = await loadEventForPosting(card.conversation)
+const finishVisual = async (cardId: string, conversationId: string) => {
+  const event = await loadEventForPosting(new mongoose.Types.ObjectId(conversationId))
   if (!event) return
-  await postVisual(event, card._id, failedVisualBody(card._id))
+  const card = new mongoose.Types.ObjectId(cardId)
+  await postVisual(event, card, failedVisualBody(card))
 }
 
 /** The sharer's finished image, or the visual to draw for the room when their card has none to copy. */
