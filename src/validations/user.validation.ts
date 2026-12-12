@@ -71,7 +71,9 @@ const updatePreferences = {
     userId: Joi.string().custom(objectId)
   }),
   body: Joi.object().keys({
-    visualResponse: Joi.boolean()
+    visualResponse: Joi.boolean(),
+    // Removed preference that older clients still send with every save; dropped so the rest of the save goes through
+    jargonClarification: Joi.any().strip()
   })
 }
 

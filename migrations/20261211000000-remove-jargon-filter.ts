@@ -1,10 +1,7 @@
 import type { MigrationFn } from 'umzug'
 import type { MigrationContext } from './context.js'
 
-/* Every event used to get a jargon filter agent. Its agent type no longer exists, and an agent with an unknown type
-   throws when its event starts or a message reaches it, so each one comes off its event. The agent document stays
-   because its old messages still name it as their owner; clients stop loading its private chats once it is no longer
-   listed on the event. */
+// An agent whose type no longer exists throws when its event starts. The document stays: old messages name it as owner.
 const jargonFilterAgents = { __t: 'Agent', agentType: 'jargonFilterAgent' }
 
 export const up: MigrationFn<MigrationContext> = async ({ context: { db } }) => {

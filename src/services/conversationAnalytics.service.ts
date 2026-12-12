@@ -1,6 +1,7 @@
 import mongoose from 'mongoose'
 import Message from '../models/message.model.js'
 import Channel from '../models/channel.model.js'
+import BaseUser from '../models/user.model/baseUser.model.js'
 import Conversation from '../models/conversation.model.js'
 import ConversationAnalytics from '../models/conversationAnalytics.model.js'
 import ConversationMetricsSnapshot from '../models/conversationMetricsSnapshot.model.js'
@@ -855,6 +856,9 @@ export async function countChannelParticipants(conversation): Promise<number> {
       if (!agentIds.has(id)) humanIds.add(id)
     }
   }
+  // An agent taken off the conversation is missing from its agents list but still sits in its old direct channels
+  const unlistedAgentIds = await BaseUser.distinct('_id', { _id: { $in: [...humanIds] }, __t: 'Agent' })
+  for (const agentId of unlistedAgentIds) humanIds.delete(agentId.toString())
   return humanIds.size
 }
 

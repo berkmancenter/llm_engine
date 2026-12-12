@@ -512,12 +512,16 @@ describe('User routes', () => {
         .expect(httpStatus.BAD_REQUEST)
     })
 
-    test('should return 400 for the removed jargonClarification preference', async () => {
-      await request(app)
+    test('should save visualResponse and drop the removed jargonClarification preference sent with it', async () => {
+      const ret = await request(app)
         .put(`/v1/users/user/${registeredUser._id}/preferences`)
         .set('Authorization', `Bearer ${registeredUserAccessToken}`)
-        .send({ jargonClarification: true })
-        .expect(httpStatus.BAD_REQUEST)
+        .send({ visualResponse: false, jargonClarification: true })
+        .expect(httpStatus.OK)
+
+      expect(ret.body).toEqual({ visualResponse: false })
+      const user = await User.findById(registeredUser._id).lean()
+      expect(user!.preferences).toEqual({ visualResponse: false })
     })
   })
 })
