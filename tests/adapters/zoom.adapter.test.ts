@@ -20,7 +20,7 @@ jest.setTimeout(120000)
 // Mock fetch for sendMessage tests
 global.fetch = jest.fn()
 
-const zoomDefaultPreferences = { visualResponse: false, jargonClarification: false }
+const zoomDefaultPreferences = { visualResponse: false }
 
 setupIntTest()
 
@@ -2005,7 +2005,7 @@ describe('zoom adapter tests', () => {
       }
 
       const msgs = await adapter.receiveMessage(message)
-      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false, jargonClarification: false })
+      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false })
     })
 
     it('includes defaultPreferences with both set to false on group chat messages', async () => {
@@ -2024,7 +2024,7 @@ describe('zoom adapter tests', () => {
       }
 
       const msgs = await adapter.receiveMessage(message)
-      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false, jargonClarification: false })
+      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false })
     })
 
     it('includes defaultPreferences with both set to false on DM messages', async () => {
@@ -2045,7 +2045,7 @@ describe('zoom adapter tests', () => {
       }
 
       const msgs = await adapter.receiveMessage(message)
-      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false, jargonClarification: false })
+      expect(msgs[0].user.defaultPreferences).toEqual({ visualResponse: false })
     })
 
     it('includes defaultPreferences with both set to false when participant joins', async () => {
@@ -2058,7 +2058,7 @@ describe('zoom adapter tests', () => {
       const participant = { id: 1, name: 'Test User', is_host: false, platform: 'zoom' }
       const adapterUser = await adapter.participantJoined(participant)
 
-      expect(adapterUser.defaultPreferences).toEqual({ visualResponse: false, jargonClarification: false })
+      expect(adapterUser.defaultPreferences).toEqual({ visualResponse: false })
     })
 
     it('includes defaultPreferences with both set to false when participant is updated', async () => {
@@ -2069,7 +2069,7 @@ describe('zoom adapter tests', () => {
       const participant = { id: 1, name: 'Test User', is_host: true, platform: 'zoom' }
       const adapterUser = await adapter.participantUpdated(participant)
 
-      expect(adapterUser.defaultPreferences).toEqual({ visualResponse: false, jargonClarification: false })
+      expect(adapterUser.defaultPreferences).toEqual({ visualResponse: false })
     })
   })
 

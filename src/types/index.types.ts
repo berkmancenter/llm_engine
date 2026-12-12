@@ -128,7 +128,6 @@ export interface IBaseUser {
 
 export interface IUserPreferences {
   visualResponse?: boolean
-  jargonClarification?: boolean
 }
 
 export interface IUser {
@@ -686,6 +685,11 @@ export interface Feature {
   name: string
   enabled?: boolean
   config?: Record<string, unknown>
+}
+
+export interface FeatureHolder {
+  conversationType?: string
+  features?: Feature[]
 }
 
 export interface FeatureConfig {

@@ -35,7 +35,6 @@ const AGENT_TYPE_LABELS: Record<string, string> = {
   eventMediator: 'a moderator agent',
   moderatorNotifier: 'a moderator-alert agent',
   engagementAgent: 'an engagement prompter',
-  jargonFilterAgent: 'a jargon filter',
   librarian: 'a resource librarian',
   communityAssistant: 'a community assistant',
   eventSetup: 'an event-setup assistant',

@@ -71,10 +71,6 @@ const userSchema = new mongoose.Schema<IUser, UserModel>(
         visualResponse: {
           type: Boolean,
           default: true
-        },
-        jargonClarification: {
-          type: Boolean,
-          default: true
         }
       },
       default: () => ({}),

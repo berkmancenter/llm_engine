@@ -6,6 +6,7 @@ import { insertUsers, registeredUser } from '../fixtures/user.fixture.js'
 import { insertTopics, newPublicTopic, newPrivateTopic } from '../fixtures/topic.fixture.js'
 import conversationService from '../../src/services/conversation.service/index.js'
 import { Feature } from '../../src/types/index.types.js'
+import { isUnpackerEnabled } from '../../src/agents/helpers/unpackPassage.js'
 import { Agent, Adapter, Conversation, Topic, Channel, ConversationMembership } from '../../src/models/index.js'
 import { setConversationTypes, resetConversationTypes, getAllConversationTypes } from '../../src/conversations/index.js'
 import ApiError from '../../src/utils/ApiError.js'
@@ -144,23 +145,6 @@ const testAgentTypeSpecification = {
     }
   },
 
-  jargonFilterAgent: {
-    respond: mockRespond,
-    start: mockStart,
-    stop: mockStop,
-    name: 'Jargon Filter Agent',
-    description: 'Test jargon filter agent',
-    maxTokens: 500,
-    defaultTriggers: { periodic: { timerPeriod: 120 } },
-    priority: 50,
-    llmTemplateVars: { system: [], user: [] },
-    defaultLLMTemplates: {
-      system: 'You are a jargon filter agent',
-      user: 'Analyze this transcript: {transcript}'
-    },
-    defaultLLMPlatform,
-    defaultLLMModel
-  },
   voiceAssistant: {
     respond: mockRespond,
     evaluate: mockEvaluate,
@@ -1642,7 +1626,7 @@ describe('Conversation service methods', () => {
         active: true
       })
       const survivingAgent = new Agent({
-        agentType: 'jargonFilterAgent',
+        agentType: 'librarian',
         conversation: conversation._id,
         active: true
       })
@@ -1782,6 +1766,45 @@ describe('Conversation service methods', () => {
       expect(dispatchSpy).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'conversationStarted', conversationId: conversation._id.toString() }),
         expect.objectContaining({ type: 'conversation', id: conversation._id.toString() })
+      )
+    })
+  })
+
+  describe('startConversation() with an agent whose type no longer exists', () => {
+    test('starts the other agents and finishes starting the event', async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+      const conversation = new Conversation({
+        name: 'Event With A Removed Agent Type',
+        owner: registeredUser._id,
+        topic: topicOne._id,
+        draft: false,
+        agents: [],
+        adapters: [],
+        messages: []
+      })
+      await conversation.save()
+      const removedTypeAgentId = new mongoose.Types.ObjectId()
+      await Agent.collection.insertOne({
+        _id: removedTypeAgentId,
+        __t: 'Agent',
+        agentType: 'jargonFilter',
+        conversation: conversation._id,
+        active: false
+      })
+      const survivingAgent = await new Agent({ agentType: 'eventAssistant', conversation: conversation._id }).save()
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      conversation.agents.push(removedTypeAgentId as any, survivingAgent._id as any)
+      await conversation.save()
+      const dispatchSpy = jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined)
+
+      await expect(conversationService.startConversation(conversation._id.toString(), registeredUser)).resolves.not.toThrow()
+
+      const updatedSurvivor = await Agent.findById(survivingAgent._id)
+      expect(updatedSurvivor!.active).toBe(true)
+      expect(dispatchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'conversationStarted', conversationId: conversation._id.toString() }),
+        expect.anything()
       )
     })
   })
@@ -2146,8 +2169,7 @@ describe('Conversation service methods', () => {
       )
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].name).toBe('moderatorSupport')
+      expect(features.find((f) => f.name === 'moderatorSupport')).toEqual({ name: 'moderatorSupport', enabled: true })
     })
 
     test('should update existing features in the database when sub-properties change', async () => {
@@ -2168,11 +2190,26 @@ describe('Conversation service methods', () => {
       )
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].config?.minContributionInterval).toBe(15)
+      expect(features.find((f) => f.name === 'moderatorSupport')?.config?.minContributionInterval).toBe(15)
     })
 
-    test('should clear features in the database when updated to an empty array', async () => {
+    test('saves a feature the update leaves out as off, so it cannot fall back to a default that is on', async () => {
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), features: [{ name: 'unpacker', enabled: false }] },
+        registeredUser
+      )
+
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), features: [{ name: 'moderatorSupport', enabled: true }] },
+        registeredUser
+      )
+
+      const updated = await Conversation.findById(conversation._id)
+      expect(updated!.features).toContainEqual({ name: 'unpacker', enabled: false })
+      expect(isUnpackerEnabled(updated)).toBe(false)
+    })
+
+    test('should save every feature as off when updated to an empty array', async () => {
       // First add a feature
       await conversationService.updateConversation(
         { id: conversation._id.toString(), features: [{ name: 'moderatorSupport', config: {} }] },
@@ -2183,7 +2220,25 @@ describe('Conversation service methods', () => {
       await conversationService.updateConversation({ id: conversation._id.toString(), features: [] }, registeredUser)
 
       const updated = await Conversation.findById(conversation._id)
-      expect(updated!.features).toHaveLength(0)
+      const features = updated!.features as Feature[]
+      expect(features.length).toBeGreaterThan(0)
+      expect(features.every((f) => f.enabled === false)).toBe(true)
+    })
+
+    test('saves every feature of the new type when the type changes without a feature list', async () => {
+      await conversationService.updateConversation({ id: conversation._id.toString(), type: 'backChannel' }, registeredUser)
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), type: 'eventAssistant' },
+        registeredUser
+      )
+
+      const updated = await Conversation.findById(conversation._id)
+      const savedNames = (updated!.features as Feature[]).map(({ name }) => name).sort()
+      const typeNames = getAllConversationTypes()
+        .eventAssistant.features!.map(({ name }) => name)
+        .sort()
+      expect(savedNames).toEqual(typeNames)
+      expect(isUnpackerEnabled(updated)).toBe(false)
     })
 
     test('should persist the updated conversationType when the type changes', async () => {
@@ -2482,9 +2537,7 @@ describe('Conversation service methods', () => {
 
       const updated = await Conversation.findById(conversation._id)
       const features = updated!.features as Feature[]
-      expect(features).toHaveLength(1)
-      expect(features[0].name).toBe('moderatorSupport')
-      expect(features[0].enabled).toBe(false)
+      expect(features.find((f) => f.name === 'moderatorSupport')?.enabled).toBe(false)
     })
 
     /* Fix #5: switching to a conversation type that doesn't support the event's

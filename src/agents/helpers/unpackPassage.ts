@@ -1,6 +1,7 @@
 import httpStatus from 'http-status'
 import mongoose from 'mongoose'
 import { z } from 'zod'
+import { isFeatureEnabled } from '../../conversations/index.js'
 import ApiError from '../../utils/ApiError.js'
 import { findMessages } from '../../utils/messageVisibility.js'
 import { getChatPromptResponse } from './llmChain.js'
@@ -71,10 +72,8 @@ const ENDS_WITH_ABBREVIATION =
   /(?:\b(?:Dr|Mr|Mrs|Ms|Prof|St|Jr|Sr|Gen|Sen|Rep|Gov|vs|cf)\.|\b(?:e\.g|i\.e)\.|\b(?:[A-Z]\.){2,})\s*$/
 const isSpace = (character: string) => /\s/.test(character)
 
-// An event saved before the switch existed has no entry for it, which means off
 export function isUnpackerEnabled(conversation): boolean {
-  const feature = conversation.features?.find((f) => f.name === 'unpacker')
-  return feature ? feature.enabled !== false : false
+  return isFeatureEnabled(conversation, 'unpacker')
 }
 
 export function toPlainText({

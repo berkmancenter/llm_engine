@@ -242,6 +242,13 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
     })
   })
 
+  it('explains a passage on an event with no saved Unpacker value, which follows the type default', async () => {
+    const { conversation } = await createEvent({ features: [] })
+    const { quoted } = await seedTranscript(conversation)
+
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+  })
+
   it('gives the AI model the topic and the transcript just before and after the passage', async () => {
     const { conversation } = await createEvent()
     const { quoted } = await seedTranscript(conversation)
@@ -2845,6 +2852,29 @@ describe('GET /v1/unpack/:conversationId/asked-passages', () => {
     const transcriptPasscode = transcriptPasscodes.get(conversation._id.toString())
 
     await askedPassages(conversation, [`moderator,${passcode}`, `transcript,${transcriptPasscode}`]).expect(httpStatus.OK)
+  })
+
+  it('lists asked passages on an event with no saved Unpacker value, which follows the type default', async () => {
+    const { conversation } = await createEvent({ features: [] })
+    const passcode = await addModeratorChannel(conversation)
+    const { quoted } = await seedTranscript(conversation)
+    await UnpackRequest.create(
+      [participant, userOne].map((user) => ({
+        conversation: conversation._id,
+        user: user._id,
+        mode: 'passage',
+        status: 'sent',
+        destinations: ['privateChat'],
+        chunkIds: [quoted._id],
+        quote: quoted.body
+      }))
+    )
+
+    const res = await askedPassages(conversation, `moderator,${passcode}`).expect(httpStatus.OK)
+
+    expect(res.body.passages.map(({ chunkId, count }) => ({ chunkId, count }))).toEqual([
+      { chunkId: quoted._id.toString(), count: 2 }
+    ])
   })
 
   it('returns an empty list when the Unpacker is off', async () => {

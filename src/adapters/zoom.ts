@@ -10,7 +10,7 @@ import Message from '../models/message.model.js'
 type BotMediaMode = 'none' | 'silent' | 'voice'
 
 const defaultBotName = 'LLM Engine'
-const defaultPreferences = { visualResponse: false, jargonClarification: false }
+const defaultPreferences = { visualResponse: false }
 const defaultRetention = {
   type: 'timed',
   hours: 168 // 1 week

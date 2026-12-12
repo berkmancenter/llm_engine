@@ -26,7 +26,7 @@ import {
   UNPACK_CONTEXT_AFTER_SECONDS,
   UNPACK_MAX_PASSAGES
 } from '../agents/helpers/unpackPassage.js'
-import { getConversationType } from '../conversations/index.js'
+import { getFeatureConfig } from '../conversations/index.js'
 import isPreEventWindowOpen from './conversation.service/preEventWindow.js'
 import schedule from '../jobs/schedule.js'
 import messageService, { agentResponseToMessageData } from './message.service.js'
@@ -152,8 +152,7 @@ function isStale(explanation: IUnpackPassageExplanation) {
 }
 
 function findAssistant(conversation) {
-  const conversationType = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
-  const respondingAgent = conversationType?.features?.find(({ name }) => name === 'unpacker')?.respondingAgent
+  const respondingAgent = getFeatureConfig(conversation, 'unpacker')?.respondingAgent
   if (!respondingAgent) return undefined
   return conversation.agents.find((agent) => agent.agentType === respondingAgent)
 }
@@ -1413,7 +1412,9 @@ const listAskedPassages = async (
   conversationId: string,
   channels: ChannelCredential[]
 ): Promise<{ passages: UnpackAskedPassage[] }> => {
-  const conversation = await Conversation.findById(conversationId).select('channels features').populate('channels')
+  const conversation = await Conversation.findById(conversationId)
+    .select('channels features conversationType')
+    .populate('channels')
   const moderatorChannel = conversation?.channels.find(({ name }) => name === MODERATOR_CHANNEL)
   const presented = channels.find(({ name }) => name === MODERATOR_CHANNEL)
   if (!conversation || !moderatorChannel?.passcode || presented?.passcode !== moderatorChannel.passcode) {

@@ -413,7 +413,7 @@ describe('User routes', () => {
         .send()
         .expect(httpStatus.OK)
 
-      expect(ret.body).toEqual({ visualResponse: true, jargonClarification: true })
+      expect(ret.body).toEqual({ visualResponse: true })
     })
 
     test('should return 200 and user preferences when set', async () => {
@@ -512,49 +512,16 @@ describe('User routes', () => {
         .expect(httpStatus.BAD_REQUEST)
     })
 
-    test('should return 200 and successfully update jargonClarification preference', async () => {
+    test('should save visualResponse and drop the removed jargonClarification preference sent with it', async () => {
       const ret = await request(app)
         .put(`/v1/users/user/${registeredUser._id}/preferences`)
         .set('Authorization', `Bearer ${registeredUserAccessToken}`)
-        .send({ jargonClarification: true })
+        .send({ visualResponse: false, jargonClarification: true })
         .expect(httpStatus.OK)
 
-      expect(ret.body.jargonClarification).toBe(true)
-
-      const user = await User.findById(registeredUser._id)
-      expect(user!.preferences!.jargonClarification).toBe(true)
-    })
-
-    test('should return 200 when updating jargonClarification to false', async () => {
-      const ret = await request(app)
-        .put(`/v1/users/user/${registeredUser._id}/preferences`)
-        .set('Authorization', `Bearer ${registeredUserAccessToken}`)
-        .send({ jargonClarification: false })
-        .expect(httpStatus.OK)
-
-      expect(ret.body.jargonClarification).toBe(false)
-
-      const user = await User.findById(registeredUser._id)
-      expect(user!.preferences!.jargonClarification).toBe(false)
-    })
-
-    test('should persist visualResponse when updating jargonClarification independently', async () => {
-      await request(app)
-        .put(`/v1/users/user/${registeredUser._id}/preferences`)
-        .set('Authorization', `Bearer ${registeredUserAccessToken}`)
-        .send({ visualResponse: true })
-
-      const ret = await request(app)
-        .put(`/v1/users/user/${registeredUser._id}/preferences`)
-        .set('Authorization', `Bearer ${registeredUserAccessToken}`)
-        .send({ jargonClarification: true })
-        .expect(httpStatus.OK)
-
-      expect(ret.body.jargonClarification).toBe(true)
-
-      const user = await User.findById(registeredUser._id)
-      expect(user!.preferences!.jargonClarification).toBe(true)
-      expect(user!.preferences!.visualResponse).toBe(true)
+      expect(ret.body).toEqual({ visualResponse: false })
+      const user = await User.findById(registeredUser._id).lean()
+      expect(user!.preferences).toEqual({ visualResponse: false })
     })
   })
 })
