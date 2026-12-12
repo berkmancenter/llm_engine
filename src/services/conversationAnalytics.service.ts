@@ -824,12 +824,6 @@ async function computeBotInvocations(conversation): Promise<BotInvocations> {
   return { botName, count }
 }
 
-/* The id of an agent reference, whether it arrived as a populated Agent document or a raw
-   ObjectId, the same populated-or-not idiom used elsewhere for a conversation's topic ref. */
-function agentIdOf(agent): string {
-  return (agent?._id ?? agent).toString()
-}
-
 /* Counts the distinct people who have joined this conversation, from its direct (1:1 bot-DM)
    channels. joinConversation (see conversation.service) and the Zoom/Slack participant-join
    webhooks both provision one of these automatically the moment someone connects, independent of
@@ -838,12 +832,11 @@ function agentIdOf(agent): string {
 
    A conversation gives each attendee one direct channel per agent on it, so a two-agent
    conversation gives every attendee two direct channels. This dedupes by person, not by channel
-   row, or a conversation with more than one agent would double-count everyone in it. The
-   conversation's own agents are excluded, since they are the other side of every direct channel,
-   never an attendee themselves. Reads the conversation's own channels list (not a database-wide
+   row, or a conversation with more than one agent would double-count everyone in it. Every
+   agent is excluded, including one since taken off the conversation, since agents are the other
+   side of every direct channel, never an attendee themselves. Reads the conversation's own channels list (not a database-wide
    Channel query), so a channel belonging to a different conversation can never be counted here. */
 export async function countChannelParticipants(conversation): Promise<number> {
-  const agentIds = new Set((conversation.agents ?? []).map(agentIdOf))
   const channelIds = conversation.channels ?? []
   if (channelIds.length === 0) return 0
 
@@ -852,13 +845,11 @@ export async function countChannelParticipants(conversation): Promise<number> {
   const humanIds = new Set<string>()
   for (const channel of directChannels) {
     for (const participant of channel.participants ?? []) {
-      const id = participant.toString()
-      if (!agentIds.has(id)) humanIds.add(id)
+      humanIds.add(participant.toString())
     }
   }
-  // An agent taken off the conversation is missing from its agents list but still sits in its old direct channels
-  const unlistedAgentIds = await BaseUser.distinct('_id', { _id: { $in: [...humanIds] }, __t: 'Agent' })
-  for (const agentId of unlistedAgentIds) humanIds.delete(agentId.toString())
+  const agentIds = await BaseUser.distinct('_id', { _id: { $in: [...humanIds] }, __t: 'Agent' })
+  for (const agentId of agentIds) humanIds.delete(agentId.toString())
   return humanIds.size
 }
 

@@ -687,6 +687,11 @@ export interface Feature {
   config?: Record<string, unknown>
 }
 
+export interface FeatureHolder {
+  conversationType?: string
+  features?: Feature[]
+}
+
 export interface FeatureConfig {
   name: string
   label: string
