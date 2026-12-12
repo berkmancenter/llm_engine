@@ -363,10 +363,10 @@ const handleFeedbackMessage = async (message, user, conversation) => {
  * @param {User} user
  * @returns {Promise<[Message]>}
  */
-// Clients draw a card from an object body whatever its bodyType, and from a JSON string body when bodyType is json
+// A client may parse any text body that looks like JSON, so text is read whatever its bodyType
 const isUnpackCard = (message) => {
   let { body } = message
-  if (message.bodyType === 'json' && typeof body === 'string') {
+  if (typeof body === 'string') {
     try {
       body = JSON.parse(body)
     } catch {
@@ -379,13 +379,14 @@ const isUnpackCard = (message) => {
 /**
  * @param {Object} options - `serverCard`: an Unpacker card the server built for this user, such as a share to Group
  *   Chat. Clients can't pass it, so it is the only way a non-agent's message can be a card. Agents don't evaluate it:
- *   it is the assistant's explanation, not something the user wrote.
+ *   it is the assistant's explanation, not something the user wrote. `skipAdapters`: keep it out of chats such as
+ *   Zoom, for a message that means nothing without something only the website shows.
  */
 const newMessageHandler = async (
   message,
   user,
   request: string | null = null,
-  { serverCard = false }: { serverCard?: boolean } = {}
+  { serverCard = false, skipAdapters = false }: { serverCard?: boolean; skipAdapters?: boolean } = {}
 ) => {
   if (!user.agentType) {
     await assertMembership(user, message.conversation)
@@ -468,7 +469,7 @@ const newMessageHandler = async (
        author's chat post, or a chat reply under a hidden message; hiding never applies outside the
        chat channel, so other channels are forwarded as always). Anything forwarded before it was hidden
        remains out there. See moderation.service.ts. */
-    for (const adapter of isMessageHidden(sentMessage, hideContext) ? [] : conversation.adapters) {
+    for (const adapter of skipAdapters || isMessageHidden(sentMessage, hideContext) ? [] : conversation.adapters) {
       try {
         const adapterMsg = sentMessage.parseOutput ? sentMessage.parseOutput(sentMessage) : sentMessage
         await adapter.sendMessage(adapterMsg)

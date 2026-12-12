@@ -5,10 +5,17 @@ export interface ImageGenerationResult {
   success: boolean
   imageData?: string // Base64-encoded image data
   mimeType?: string // MIME type of the image (e.g., 'image/png', 'image/jpeg')
+  // Only when asked for with `writeAltText`, and only if the model wrote some
+  altText?: string
   error?: string
 }
 
-function buildImagePrompt(textContent: string, context?: string): string {
+export interface VisualOptions {
+  // Alt text written before the image exists can describe a chart the model didn't draw
+  writeAltText?: boolean
+}
+
+function buildImagePrompt(textContent: string, context?: string, { writeAltText = false }: VisualOptions = {}): string {
   let prompt = `You are creating a visual aid to help someone understand information from a live event.
 
 Create a clear, informative diagram or illustration that visually represents this answer:
@@ -31,6 +38,13 @@ ${context.substring(0, 500)}` // Limit context to avoid overwhelming the prompt
 - Prioritize clarity over visual complexity
 - Professional and easy to read at a glance`
 
+  if (writeAltText) {
+    prompt += `
+- Only use numbers that appear above; don't invent values
+
+After the image, write alt text as plain text: one or two sentences describing the finished image for someone who can't see it.`
+  }
+
   return prompt
 }
 
@@ -43,10 +57,11 @@ ${context.substring(0, 500)}` // Limit context to avoid overwhelming the prompt
 export async function generateVisualResponse(
   textContent: string,
   context?: string,
-  modelName?: string
+  modelName?: string,
+  options: VisualOptions = {}
 ): Promise<ImageGenerationResult> {
   try {
-    const prompt = buildImagePrompt(textContent, context)
+    const prompt = buildImagePrompt(textContent, context, options)
 
     const model = getGoogleImageModel(modelName || imageGenerationLLMModel)
 
@@ -67,9 +82,11 @@ export async function generateVisualResponse(
     const parts = result.response.candidates?.[0]?.content?.parts ?? []
     let base64ImageData: string | undefined
     let mimeType: string | undefined
+    const texts: string[] = []
 
     for (const part of parts) {
       if (part.text) {
+        texts.push(part.text.trim())
         logger.debug('Image generation included text response:', part.text)
       } else if (part.inlineData?.data) {
         base64ImageData = part.inlineData.data
@@ -85,10 +102,12 @@ export async function generateVisualResponse(
       }
     }
 
+    const altText = options.writeAltText ? texts.filter(Boolean).join(' ') : ''
     return {
       success: true,
       imageData: base64ImageData,
-      mimeType
+      mimeType,
+      ...(altText && { altText })
     }
   } catch (error) {
     logger.error(`Image generation failed: ${error.message}`, { error })
@@ -132,7 +151,8 @@ export default async function generateImageResponse(userMessage, conversation, l
           mimeType: imageResult.mimeType || 'image/png'
         }
       ],
-      sourceMessage
+      sourceMessage,
+      text: 'Visual for the answer above.'
     },
     messageType: 'multimodal',
     channels: responseChannels,

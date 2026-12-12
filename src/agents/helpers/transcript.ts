@@ -10,7 +10,7 @@ import UnpackGroupPost from '../../models/unpackGroupPost.model.js'
 import UnpackPassageExplanation from '../../models/unpackPassageExplanation.model.js'
 import UnpackRequest from '../../models/unpackRequest.model.js'
 import websocketGateway from '../../websockets/websocketGateway.js'
-import { UNPACK_CARD_TYPES } from '../../types/index.types.js'
+import { UNPACK_CARD_TYPES, UNPACK_VISUAL_TYPE } from '../../types/index.types.js'
 
 export const TOPIC_TRANSCRIPT_COLLECTION_PREFIX = 'topic-transcript'
 
@@ -40,13 +40,22 @@ async function deleteUnpackCards(conversationId, filter: Record<string, unknown>
   const found = await Message.find({
     ...filter,
     conversation: conversationId,
-    bodyType: 'json',
+    bodyType: { $in: ['json', 'multimodal'] },
     'body.type': { $in: UNPACK_CARD_TYPES }
   })
     .select('_id channels')
     .lean()
   if (found.length === 0) return
-  const cards = [...found, ...(await findThreadReplies(found.map(({ _id }) => _id)))]
+  // A filter that picks cards by ID misses the visuals posted for them
+  const visuals = await Message.find({
+    conversation: conversationId,
+    'body.type': UNPACK_VISUAL_TYPE,
+    'body.sourceMessage': { $in: found.map(({ _id }) => _id.toString()) },
+    _id: { $nin: found.map(({ _id }) => _id) }
+  })
+    .select('_id channels')
+    .lean()
+  const cards = [...found, ...visuals, ...(await findThreadReplies(found.map(({ _id }) => _id)))]
   await Message.deleteMany({ _id: { $in: cards.map(({ _id }) => _id) } })
   try {
     await websocketGateway.broadcastMessagesDeleted(
@@ -80,14 +89,21 @@ async function deleteUnpackRowsBefore(cutoff: Date) {
   await UnpackPassageExplanation.deleteMany({ createdAt: { $lt: cutoff } })
   await UnpackGroupPost.deleteMany({ createdAt: { $lt: cutoff } })
   const cards = await Message.find({
-    bodyType: 'json',
+    bodyType: { $in: ['json', 'multimodal'] },
     'body.type': { $in: UNPACK_CARD_TYPES },
     createdAt: { $lt: cutoff }
   })
     .select('_id')
     .lean()
+  // A visual posts after its card, so it can still be inside the cutoff when its card is past it
+  const visuals = await Message.find({
+    'body.type': UNPACK_VISUAL_TYPE,
+    'body.sourceMessage': { $in: cards.map(({ _id }) => _id.toString()) }
+  })
+    .select('_id')
+    .lean()
   const replies = await findThreadReplies(cards.map(({ _id }) => _id))
-  await Message.deleteMany({ _id: { $in: [...cards, ...replies].map(({ _id }) => _id) } })
+  await Message.deleteMany({ _id: { $in: [...cards, ...visuals, ...replies].map(({ _id }) => _id) } })
 }
 
 /**

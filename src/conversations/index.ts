@@ -29,6 +29,17 @@ let conversationTypes: Record<string, ConversationType> = { ...defaultConversati
 
 export const getConversationType = (typeName: string): ConversationType | undefined => conversationTypes[typeName]
 
+// A conversation made before a feature existed has no saved setting for it, so it gets the type's default
+export const isFeatureEnabled = (
+  conversation: { conversationType?: string; features?: { name: string; enabled?: boolean }[] },
+  featureName: string
+): boolean => {
+  const saved = conversation.features?.find((feature) => feature.name === featureName)
+  if (saved) return saved.enabled !== false
+  const type = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
+  return type?.features?.find(({ name }) => name === featureName)?.default === true
+}
+
 export const getAllConversationTypes = (): Record<string, ConversationType> => ({ ...conversationTypes })
 
 /* The type NAMES carrying adminChannel (see ConversationType), for querying conversations

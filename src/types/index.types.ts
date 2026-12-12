@@ -302,8 +302,9 @@ export type UnpackRequestStatus = (typeof UNPACK_REQUEST_STATUSES)[number]
 export const UNPACK_EXPLANATION_STATUSES = ['generating', 'ready'] as const
 export type UnpackExplanationStatus = (typeof UNPACK_EXPLANATION_STATUSES)[number]
 export const UNPACK_GROUP_POST_STATUSES = ['posting', 'posted'] as const
-// JSON message bodies clients draw as Unpacker cards, so only the server may post them
-export const UNPACK_CARD_TYPES = ['unpack_explanation', 'catch_up_summary']
+export const UNPACK_VISUAL_TYPE = 'unpack_visual'
+// Message bodies clients draw as Unpacker cards or inside them, so only the server may post them
+export const UNPACK_CARD_TYPES = ['unpack_explanation', 'catch_up_summary', UNPACK_VISUAL_TYPE]
 export type UnpackGroupPostStatus = (typeof UNPACK_GROUP_POST_STATUSES)[number]
 
 // Offsets count UTF-16 code units (JavaScript string indexes) into each chunk's saved body
@@ -327,21 +328,20 @@ export interface UnpackPassage {
   quote: string
 }
 
-export interface UnpackTerm {
-  term: string
-  text: string
-}
-
 export interface UnpackVisual {
   description: string
   altText: string
-  caption: string
+}
+
+export interface UnpackVisualImage {
+  data: string
+  mimeType: string
+  altText: string
 }
 
 export interface UnpackPassageSections {
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline: string
   visual: UnpackVisual | null
 }
@@ -368,6 +368,8 @@ export interface IUnpackRequest {
   range?: IUnpackStoredRange
   requestMessage?: mongoose.Types.ObjectId
   answerMessage?: mongoose.Types.ObjectId
+  // When the participant pressed Send to Private Chat; a send after a failed explanation replaces it
+  sentAt?: Date
   // Set with status `sent` before the card is saved, and removed once it is, so counts skip a post that may yet fail
   postingCard?: boolean
   createdAt?: Date
@@ -442,8 +444,9 @@ export interface UnpackPreviewExplanation {
   quote: string
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline: string
+  // Always empty: clients built before terms were dropped read its length, so it stays until they're gone
+  terms: []
   visual: UnpackVisual | null
 }
 
@@ -463,9 +466,14 @@ export interface UnpackExplanation {
   quote: string
   whatTheyreSaying: string
   whyItMatters: string
-  terms: UnpackTerm[]
   headline?: string
   range?: UnpackRange
+  // Always empty, like the preview's
+  terms?: []
+  // Set when a visual message linked to this card will follow, saying it was drawn or that drawing failed
+  expectsVisual?: true
+  // Only on Private Chat cards: when the participant pressed Send, which can be well before the card posted
+  requestedAt?: string
   // Only on Group Chat posts: says who shared it, or why the assistant posted it
   footer?: string
   // Only on the assistant's own Group Chat posts: how many people had asked when it posted

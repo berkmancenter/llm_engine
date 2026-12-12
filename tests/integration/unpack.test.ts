@@ -19,6 +19,13 @@ jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   streamAgentAndReportChunks: jest.fn()
 }))
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockGenerateVisualResponse = jest.fn<(...args: any[]) => Promise<any>>()
+jest.unstable_mockModule('../src/agents/eventAssistant/imageGenerator.js', () => ({
+  generateVisualResponse: mockGenerateVisualResponse,
+  default: jest.fn()
+}))
+
 // The fixtures load the agents, and the agents load llmChain, so they must come after its mock
 const { default: setupIntTest } = await import('../utils/setupIntTest.js')
 const { insertUsers, participant, userOne, userTwo } = await import('../fixtures/user.fixture.js')
@@ -42,6 +49,7 @@ const {
   settleBackgroundUnpacks
 } = await import('../../src/services/unpack.service.js')
 const { default: transcript } = await import('../../src/agents/helpers/transcript.js')
+const { isMessageHidden, loadHideContext } = await import('../../src/utils/messageVisibility.js')
 const { default: pick } = await import('../../src/utils/pick.js')
 const { UNPACK_MAX_PASSAGES, UNPACK_PASSAGE_MAX_CHARACTERS } = await import('../../src/agents/helpers/unpackPassage.js')
 const { default: Adapter, setAdapterTypes } = await import('../../src/models/adapter.model.js')
@@ -58,10 +66,17 @@ const SECOND = 1000
 const sections = {
   whatTheyreSaying: 'Missing the reliability target uses up the budget for mistakes.',
   whyItMatters: 'It explains why feature work stops next.',
-  terms: [{ term: 'error budget', text: 'How much failure a service is allowed.' }],
   headline: "What the speaker meant by 'error budget'",
   visual: null
 }
+const withVisual = {
+  ...sections,
+  visual: {
+    description: 'A line chart of the error budget falling each week until feature work stops.',
+    altText: 'A falling line labeled error budget, with a marker where feature work stops.'
+  }
+}
+const drawnImage = { success: true, imageData: 'ZHJhd24taW1hZ2U=', mimeType: 'image/png' }
 
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -208,6 +223,7 @@ const participantPseudonym = { pseudonym: 'Curious Heron', token: 'participant-t
 beforeEach(async () => {
   Object.assign(UNPACK_TIMING, defaultTiming)
   jest.spyOn(schedule, 'unpackPendingAsk').mockResolvedValue(undefined)
+  jest.spyOn(schedule, 'unpackVisualCheck').mockResolvedValue(undefined)
   await UnpackRequest.syncIndexes()
   await UnpackPassageExplanation.syncIndexes()
   await UnpackGroupPost.syncIndexes()
@@ -215,6 +231,8 @@ beforeEach(async () => {
   await insertTopics([publicTopic])
   mockGetChatPromptResponse.mockReset()
   mockGetChatPromptResponse.mockResolvedValue(sections)
+  mockGenerateVisualResponse.mockReset()
+  mockGenerateVisualResponse.mockResolvedValue(drawnImage)
   jest.spyOn(websocketGateway, 'broadcastNewMessage').mockResolvedValue(undefined)
   jest.spyOn(websocketGateway, 'broadcast').mockResolvedValue(undefined)
 })
@@ -945,6 +963,22 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
   })
 
   describe('a passage this participant already sent to Private Chat', () => {
+    it('says when the participant pressed Send, or when the card posted for a card sent before that was saved', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      const pressedSendAt = new Date(Date.now() - 40 * SECOND)
+      await UnpackRequest.updateOne({ answerMessage: cardId }, { sentAt: pressedSendAt })
+
+      const res = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+      await UnpackRequest.updateOne({ answerMessage: cardId }, { $unset: { sentAt: 1 } })
+      const older = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+
+      const card = await Message.findById(cardId)
+      expect(res.body.sentToPrivateChat.sentAt).toBe(pressedSendAt.toISOString())
+      expect(older.body.sentToPrivateChat.sentAt).toBe(card!.createdAt!.toISOString())
+    })
+
     it('points to the card instead of explaining it again', async () => {
       const { conversation } = await createEvent()
       const { quoted } = await seedTranscript(conversation)
@@ -955,10 +989,12 @@ describe('POST /v1/unpack/:conversationId/preview', () => {
       await settleBackgroundUnpacks()
 
       const card = await Message.findById(cardId)
-      expect(res.body.sentToPrivateChat).toEqual({ messageId: cardId, sentAt: card!.createdAt!.toISOString() })
+      const ask = await UnpackRequest.findOne({ answerMessage: cardId })
+      expect(res.body.sentToPrivateChat).toEqual({ messageId: cardId, sentAt: ask!.sentAt!.toISOString() })
       expect(res.body.explanation).toEqual({
-        ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters', 'terms']),
+        ...pick(card!.body, ['range', 'chunkIds', 'passage', 'quote', 'whatTheyreSaying', 'whyItMatters']),
         headline: sections.headline,
+        terms: [],
         visual: null
       })
       expect(mockGetChatPromptResponse).not.toHaveBeenCalled()
@@ -1049,6 +1085,47 @@ describe('POST /v1/unpack/:conversationId/send', () => {
     expect(ask).toMatchObject({ status: 'sent' })
     expect(ask!.destinations).toEqual(['privateChat'])
     expect(ask!.answerMessage!.toString()).toBe(res.body.messageId)
+  })
+
+  it('sends an empty terms list, for clients built before terms were dropped, and leaves terms out of the text', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await UnpackPassageExplanation.collection.updateMany(
+      {},
+      { $set: { terms: [{ term: 'SLO', text: 'A reliability target.' }] } }
+    )
+
+    const again = await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+
+    const [card] = await cardsIn(privateChat)
+    expect(again.body.explanation.terms).toEqual([])
+    expect((card.body as Record<string, unknown>).terms).toEqual([])
+    expect((card.body as Record<string, string>).text).not.toContain('Terms in this passage')
+  })
+
+  it('stamps the card with when the participant pressed Send, not when the card was posted', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const modelCall = deferred()
+    mockGetChatPromptResponse.mockReturnValue(modelCall.promise)
+
+    const before = Date.now()
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    const answered = Date.now()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    modelCall.resolve(sections)
+    await settleBackgroundUnpacks()
+
+    const [card] = await cardsIn(privateChat)
+    const requestedAt = new Date((card.body as Record<string, string>).requestedAt).getTime()
+    expect(requestedAt).toBeGreaterThanOrEqual(before)
+    expect(requestedAt).toBeLessThanOrEqual(answered)
+    expect(card.createdAt!.getTime()).toBeGreaterThan(answered)
   })
 
   it('posts only once when the participant sends the same passage twice', async () => {
@@ -1519,6 +1596,18 @@ describe('POST /v1/unpack/:conversationId/share', () => {
       footer,
       text: expect.stringContaining(`\n\n${footer}`)
     })
+  })
+
+  it('leaves the request time off the Group Chat post, since the room never sees the request', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+
+    const [post] = await cardsIn(groupChat)
+    expect(((await Message.findById(cardId))!.body as Record<string, string>).requestedAt).toEqual(expect.any(String))
+    expect(post.body).not.toHaveProperty('requestedAt')
   })
 
   it('gives chat adapters the shared card as short plain text, not the card itself', async () => {
@@ -2669,6 +2758,478 @@ describe('the automatic Group Chat post once 3 people ask about a chunk', () => 
   })
 })
 
+describe('visuals drawn for sent explanations', () => {
+  function visualsIn(channel) {
+    return Message.find({ channels: channel.name, 'body.type': 'unpack_visual' })
+  }
+
+  function visualOf(cardId: string) {
+    return Message.findOne({ 'body.type': 'unpack_visual', 'body.sourceMessage': cardId })
+  }
+
+  async function askedCardId(askId: string) {
+    let cardId = ''
+    await waitFor(async () => {
+      const ask = await UnpackRequest.findById(askId)
+      expect(ask?.answerMessage).toBeDefined()
+      cardId = ask!.answerMessage!.toString()
+    })
+    return cardId
+  }
+
+  beforeEach(() => {
+    mockGetChatPromptResponse.mockResolvedValue(withVisual)
+  })
+
+  it('draws the visual after the card is posted and links it to the card', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    const card = await Message.findById(cardId)
+    expect(card!.body).toMatchObject({ expectsVisual: true })
+    const visuals = await visualsIn(privateChat)
+    expect(visuals).toHaveLength(1)
+    expect(visuals[0].fromAgent).toBe(true)
+    expect(visuals[0].bodyType).toBe('multimodal')
+    expect(visuals[0].createdAt!.getTime()).toBeGreaterThanOrEqual(card!.createdAt!.getTime())
+    expect(visuals[0].body).toEqual({
+      type: 'unpack_visual',
+      sourceMessage: cardId,
+      status: 'drawn',
+      media: [{ type: 'image', data: drawnImage.imageData, mimeType: 'image/png' }],
+      altText: withVisual.visual.altText,
+      text: expect.stringContaining(withVisual.visual.altText)
+    })
+    expect(mockGenerateVisualResponse).toHaveBeenCalledTimes(1)
+    expect(mockGenerateVisualResponse.mock.calls[0][0]).toBe(withVisual.visual.description)
+    expect(await UnpackPassageExplanation.collection.findOne({})).not.toHaveProperty('visualImage')
+  })
+
+  it('logs how long the drawing took, once per drawing', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const info = jest.spyOn(logger, 'info')
+
+    await cardFor(conversation, selectionIn(quoted))
+
+    const lines = info.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('unpack: drew visual'))
+    expect(lines).toEqual([expect.stringMatching(/^unpack: drew visual for card \S+ ms=\d+$/)])
+  })
+
+  it('draws nothing when the explanation asks for no visual', async () => {
+    mockGetChatPromptResponse.mockResolvedValue(sections)
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect((await Message.findById(cardId))!.body).not.toHaveProperty('expectsVisual')
+    expect(await visualsIn(privateChat)).toHaveLength(0)
+    expect(mockGenerateVisualResponse).not.toHaveBeenCalled()
+  })
+
+  it('treats a visual with blank alt text as no visual, so no image goes out unlabeled', async () => {
+    mockGetChatPromptResponse.mockResolvedValue({ ...withVisual, visual: { ...withVisual.visual, altText: '  ' } })
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect((await Message.findById(cardId))!.body).not.toHaveProperty('expectsVisual')
+    expect(await visualsIn(privateChat)).toHaveLength(0)
+    expect(mockGenerateVisualResponse).not.toHaveBeenCalled()
+  })
+
+  it("draws nothing while the event's Visuals feature is off, even for a participant who wants visuals", async () => {
+    const { conversation, privateChat } = await createEvent({
+      features: [
+        { name: 'unpacker', enabled: true },
+        { name: 'visualPreference', enabled: false }
+      ]
+    })
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect((await Message.findById(cardId))!.body).not.toHaveProperty('expectsVisual')
+    expect(await visualsIn(privateChat)).toHaveLength(0)
+    expect(mockGenerateVisualResponse).not.toHaveBeenCalled()
+  })
+
+  it('draws nothing for a participant who turned visuals off', async () => {
+    const { conversation, privateChat } = await createEvent()
+    await User.updateOne({ _id: participant._id }, { 'preferences.visualResponse': false })
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect((await Message.findById(cardId))!.body).not.toHaveProperty('expectsVisual')
+    expect(await visualsIn(privateChat)).toHaveLength(0)
+    expect(mockGenerateVisualResponse).not.toHaveBeenCalled()
+  })
+
+  it('never draws for a preview nobody sent', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    await preview(conversation, selectionIn(quoted)).expect(httpStatus.OK)
+    await settleBackgroundUnpacks()
+
+    expect(mockGenerateVisualResponse).not.toHaveBeenCalled()
+  })
+
+  it("draws a separate image for each participant's card of the same passage", async () => {
+    const { conversation, berkie } = await createEvent()
+    await addPrivateChat(conversation, berkie, userTwo)
+    const { quoted } = await seedTranscript(conversation)
+    mockGenerateVisualResponse.mockResolvedValueOnce({ ...drawnImage, imageData: 'Zmlyc3Q=' })
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    const otherCardId = await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+
+    expect((await visualOf(cardId))!.body).toMatchObject({ status: 'drawn', media: [{ data: 'Zmlyc3Q=' }] })
+    expect((await visualOf(otherCardId))!.body).toMatchObject({ status: 'drawn', media: [{ data: drawnImage.imageData }] })
+    expect(mockGenerateVisualResponse).toHaveBeenCalledTimes(2)
+  })
+
+  it('links a failure note to the card when the drawing fails', async () => {
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    mockGenerateVisualResponse.mockResolvedValueOnce({ success: false, error: 'No image data returned from model' })
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    const [failed] = await visualsIn(privateChat)
+    expect(failed.body).toMatchObject({ type: 'unpack_visual', sourceMessage: cardId, status: 'failed' })
+    expect(failed.body).not.toHaveProperty('media')
+  })
+
+  it('gives up on a drawing that takes too long', async () => {
+    UNPACK_TIMING.visualDeadlineMs = 50
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    mockGenerateVisualResponse.mockReturnValue(new Promise(() => undefined))
+
+    await cardFor(conversation, selectionIn(quoted))
+
+    const [failed] = await visualsIn(privateChat)
+    expect(failed.body).toMatchObject({ status: 'failed' })
+  })
+
+  it('asks the image model to describe what it drew, and uses that as the alt text', async () => {
+    const drawnAltText = 'Four bars for 2021 to 2024, each shorter than the one before.'
+    mockGenerateVisualResponse.mockResolvedValue({ ...drawnImage, altText: drawnAltText })
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect(mockGenerateVisualResponse.mock.calls[0][3]).toEqual({ writeAltText: true })
+    expect((await visualOf(cardId))!.body).toMatchObject({
+      altText: drawnAltText,
+      text: expect.stringContaining(drawnAltText)
+    })
+  })
+
+  it('posts the visual for a card that was saved even though posting it then reported an error', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const realHandler = messageService.newMessageHandler
+    let failedOnce = false
+    jest.spyOn(messageService, 'newMessageHandler').mockImplementation(async (...args) => {
+      const saved = await realHandler(...args)
+      const posted = args[0] as { body?: { type?: string } }
+      if (!failedOnce && posted.body?.type === 'unpack_explanation') {
+        failedOnce = true
+        throw new Error('the live update failed after saving')
+      }
+      return saved
+    })
+
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    expect(failedOnce).toBe(true)
+    expect((await visualOf(cardId))!.body).toMatchObject({ status: 'drawn' })
+  })
+
+  it('lets a fuller explanation replace the visual description, without changing a drawn card', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    const newerVisual = { description: 'A different chart.', altText: 'A different chart.' }
+    mockGetChatPromptResponse.mockResolvedValue({
+      ...withVisual,
+      whyItMatters: 'Now with what came next.',
+      visual: newerVisual
+    })
+    const spokenAt = Date.now() - 3 * 60 * SECOND
+    await UnpackPassageExplanation.updateOne(
+      {},
+      { 'passage.end': new Date(spokenAt), contextUntil: new Date(spokenAt + 5 * SECOND) }
+    )
+
+    await preview(conversation, selectionIn(quoted), userOneAccessToken).expect(httpStatus.OK)
+    await settleBackgroundUnpacks()
+
+    const row = await UnpackPassageExplanation.findOne()
+    expect(row!.whyItMatters).toBe('Now with what came next.')
+    expect(row!.visual).toMatchObject(newerVisual)
+    expect((await visualOf(cardId))!.body).toMatchObject({ altText: withVisual.visual.altText })
+  })
+
+  it('draws from the description the card was posted with, even if the explanation drops its visual meanwhile', async () => {
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const drawing = deferred()
+    mockGenerateVisualResponse.mockReturnValue(drawing.promise)
+    const sent = await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    const cardId = await askedCardId(sent.body.askId)
+    await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
+
+    await UnpackPassageExplanation.updateOne({}, { visual: null })
+    drawing.resolve(drawnImage)
+    await settleBackgroundUnpacks()
+
+    expect(mockGenerateVisualResponse.mock.calls[0][0]).toBe(withVisual.visual.description)
+    expect((await visualOf(cardId))!.body).toMatchObject({ status: 'drawn', altText: withVisual.visual.altText })
+  })
+
+  describe('the check scheduled for each card that expects a visual', () => {
+    const runVisualCheck = (conversation, cardId: string) =>
+      JobHandlers.unpackVisualCheck({ attrs: { data: { cardId, conversationId: conversation._id.toString() } } })
+
+    it('is scheduled after the drawing deadline', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const before = Date.now()
+
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+
+      expect(schedule.unpackVisualCheck).toHaveBeenCalledWith(expect.any(Date), {
+        cardId,
+        conversationId: conversation._id.toString()
+      })
+      const [runAt] = jest.mocked(schedule.unpackVisualCheck).mock.calls[0]
+      expect(runAt.getTime() - before).toBeGreaterThan(UNPACK_TIMING.visualDeadlineMs)
+    })
+
+    it('posts a failure note for a card whose drawing never finished, such as after a restart', async () => {
+      const { conversation, privateChat } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const drawing = deferred()
+      mockGenerateVisualResponse.mockReturnValue(drawing.promise)
+      const sent = await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+      const cardId = await askedCardId(sent.body.askId)
+      await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
+
+      await runVisualCheck(conversation, cardId)
+      drawing.resolve(drawnImage)
+      await settleBackgroundUnpacks()
+
+      const visuals = await visualsIn(privateChat)
+      expect(visuals).toHaveLength(1)
+      expect(visuals[0].body).toMatchObject({ sourceMessage: cardId, status: 'failed' })
+    })
+
+    it('leaves a drawn visual alone', async () => {
+      const { conversation, privateChat } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+
+      await runVisualCheck(conversation, cardId)
+
+      const visuals = await visualsIn(privateChat)
+      expect(visuals).toHaveLength(1)
+      expect(visuals[0].body).toMatchObject({ status: 'drawn' })
+    })
+
+    it('posts nothing for a card that was deleted since', async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const drawing = deferred()
+      mockGenerateVisualResponse.mockReturnValue(drawing.promise)
+      const sent = await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+      const cardId = await askedCardId(sent.body.askId)
+      await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
+      await transcript.deleteUnpackCards(conversation._id, { _id: cardId })
+
+      await runVisualCheck(conversation, cardId)
+      drawing.resolve(drawnImage)
+      await settleBackgroundUnpacks()
+
+      expect(await Message.countDocuments({ 'body.type': 'unpack_visual' })).toBe(0)
+    })
+  })
+
+  describe('in Group Chat', () => {
+    const moderator = async () => (await User.findById(userOne._id))!
+
+    async function addZoomOnGroupChat(conversation) {
+      const adapter = await Adapter.create({
+        type: 'zoom',
+        conversation: conversation._id,
+        active: true,
+        chatChannels: [{ name: 'chat', direction: Direction.OUTGOING }]
+      })
+      conversation.adapters.push(adapter)
+      await conversation.save()
+    }
+
+    beforeEach(() => {
+      jest.spyOn(websocketGateway, 'broadcastMessagesHidden').mockResolvedValue(undefined)
+      jest.spyOn(websocketGateway, 'broadcastHiddenNotice').mockResolvedValue(undefined)
+    })
+
+    it("copies the sharer's image to the shared post without drawing again", async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+
+      const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await settleBackgroundUnpacks()
+
+      const [post] = await cardsIn(groupChat)
+      expect(post.body).toMatchObject({ expectsVisual: true })
+      const [visual] = await visualsIn(groupChat)
+      expect(visual.body).toMatchObject({
+        sourceMessage: res.body.messageId,
+        status: 'drawn',
+        media: [{ data: drawnImage.imageData }]
+      })
+      expect(mockGenerateVisualResponse).toHaveBeenCalledTimes(1)
+    })
+
+    it("draws its own image for a card shared while the sharer's image is still being drawn", async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const drawing = deferred()
+      mockGenerateVisualResponse.mockReturnValueOnce(drawing.promise)
+      const sent = await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+      const cardId = await askedCardId(sent.body.askId)
+      await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
+
+      const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalledTimes(2))
+      drawing.resolve(drawnImage)
+      await settleBackgroundUnpacks()
+
+      const [visual] = await visualsIn(groupChat)
+      expect(visual.body).toMatchObject({ sourceMessage: res.body.messageId, status: 'drawn' })
+    })
+
+    it("shares a card without its visual once the event's Visuals feature is turned off", async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      await Conversation.updateOne(
+        { _id: conversation._id },
+        {
+          features: [
+            { name: 'unpacker', enabled: true },
+            { name: 'visualPreference', enabled: false }
+          ]
+        }
+      )
+
+      await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await settleBackgroundUnpacks()
+
+      const [post] = await cardsIn(groupChat)
+      expect(post.body).not.toHaveProperty('expectsVisual')
+      expect(await visualsIn(groupChat)).toHaveLength(0)
+    })
+
+    it('draws a visual for the room even when the sharer turned visuals off for themselves', async () => {
+      const { conversation } = await createEvent()
+      await User.updateOne({ _id: participant._id }, { 'preferences.visualResponse': false })
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+
+      const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await settleBackgroundUnpacks()
+
+      const [post] = await cardsIn(groupChat)
+      expect(post.body).toMatchObject({ expectsVisual: true })
+      expect((await visualOf(res.body.messageId))!.body).toMatchObject({ status: 'drawn' })
+      expect(mockGenerateVisualResponse).toHaveBeenCalledTimes(1)
+    })
+
+    it("draws a visual for the assistant's automatic post", async () => {
+      const { conversation, berkie } = await createEvent()
+      await letEveryoneSend(conversation, berkie)
+      const { quoted } = await seedTranscript(conversation)
+      await cardFor(conversation, selectionIn(quoted))
+      await cardFor(conversation, selectionIn(quoted, 'the arguing'), userOneAccessToken)
+
+      await cardFor(conversation, selectionIn(quoted), userTwoAccessToken)
+      await settleBackgroundUnpacks()
+
+      const [post] = await cardsIn(groupChat)
+      expect(post.body).toMatchObject({ expectsVisual: true })
+      const [visual] = await visualsIn(groupChat)
+      expect(visual.body).toMatchObject({ sourceMessage: post._id.toString(), status: 'drawn' })
+    })
+
+    it('never forwards a visual to chat adapters such as Zoom, only the card', async () => {
+      const sendMessage = jest.fn<(...args: unknown[]) => Promise<void>>()
+      setAdapterTypes({ zoom: { sendMessage } })
+      try {
+        const { conversation } = await createEvent()
+        await addZoomOnGroupChat(conversation)
+        const { quoted } = await seedTranscript(conversation)
+
+        await share(conversation, await cardFor(conversation, selectionIn(quoted))).expect(httpStatus.ACCEPTED)
+        await settleBackgroundUnpacks()
+
+        expect(await visualsIn(groupChat)).toHaveLength(1)
+        expect(sendMessage).toHaveBeenCalledTimes(1)
+        expect(sendMessage.mock.calls[0][0]).toMatchObject({ bodyType: 'text' })
+      } finally {
+        setAdapterTypes(defaultAdapterTypes)
+      }
+    })
+
+    it("posts a shared post's visual as the sharer, so hiding the sharer's posts hides it too", async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      await moderationService.hideUserMessages(conversation._id.toString(), participant._id.toString(), await moderator())
+
+      const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await settleBackgroundUnpacks()
+
+      const visual = await visualOf(res.body.messageId)
+      expect(visual!.owner!.toString()).toBe(participant._id.toString())
+      expect(isMessageHidden(visual, await loadHideContext(conversation._id))).toBe(true)
+    })
+
+    it("hides a shared post's visual along with the post, even one that lands after the hide", async () => {
+      const { conversation } = await createEvent()
+      const { quoted } = await seedTranscript(conversation)
+      const cardId = await cardFor(conversation, selectionIn(quoted))
+      mockGenerateVisualResponse.mockClear()
+      await Message.deleteMany({ 'body.type': 'unpack_visual' })
+      const drawing = deferred()
+      mockGenerateVisualResponse.mockReturnValue(drawing.promise)
+      const res = await share(conversation, cardId).expect(httpStatus.ACCEPTED)
+      await waitFor(() => expect(mockGenerateVisualResponse).toHaveBeenCalled())
+
+      await moderationService.hideMessage(res.body.messageId, await moderator())
+      drawing.resolve(drawnImage)
+      await settleBackgroundUnpacks()
+
+      const visual = await visualOf(res.body.messageId)
+      expect((await loadHideContext(conversation._id)).hiddenIds.has(visual!._id.toString())).toBe(true)
+      const [broadcastVisual, , contextAtArrival] = jest
+        .mocked(websocketGateway.broadcastNewMessage)
+        .mock.calls.find(([message]) => (message as { _id: unknown })._id?.toString() === visual!._id.toString())!
+      expect(isMessageHidden(broadcastVisual, contextAtArrival!)).toBe(true)
+    })
+  })
+})
+
 async function addModeratorChannel(conversation) {
   const channel = await Channel.create({ name: 'moderator' })
   conversation.channels.push(channel)
@@ -3117,7 +3678,8 @@ describe('Unpacker cards sent by a client', () => {
   // The website draws these as cards, so a participant who could post one could fake an explanation
   const cardBodies = [
     { type: 'unpack_explanation', destination: 'groupChat', text: 'A made-up explanation.' },
-    { type: 'catch_up_summary', text: 'A made-up summary.' }
+    { type: 'catch_up_summary', text: 'A made-up summary.' },
+    { type: 'unpack_visual', sourceMessage: new mongoose.Types.ObjectId().toString(), status: 'failed', text: 'Fake.' }
   ]
 
   const groupChatWithPasscode = (conversation) => [
@@ -3185,6 +3747,23 @@ describe('Unpacker cards sent by a client', () => {
     expect(await Message.countDocuments({ 'body.type': body.type })).toBe(0)
   })
 
+  it.each(cardBodies)('refuses a $type message written as JSON text with a text body type', async (body) => {
+    const { conversation } = await createEvent()
+
+    await request(app)
+      .post('/v1/messages')
+      .set('Authorization', `Bearer ${participantAccessToken}`)
+      .send({
+        conversation: conversation._id.toString(),
+        bodyType: 'text',
+        channels: groupChatWithPasscode(conversation),
+        body: JSON.stringify(body)
+      })
+      .expect(httpStatus.BAD_REQUEST)
+
+    expect(await Message.countDocuments({ conversation: conversation._id, channels: 'chat' })).toBe(0)
+  })
+
   it('still accepts a JSON string body that is not a card', async () => {
     const { conversation } = await createEvent()
 
@@ -3240,6 +3819,70 @@ describe('deleting Unpacker rows with the transcript they quote', () => {
     expect(await UnpackPassageExplanation.find().distinct('conversation')).toEqual([otherEvent._id])
     expect(await UnpackGroupPost.find().distinct('conversation')).toEqual([otherEvent._id])
   }
+
+  it('removes the visuals drawn for those cards, and tells open clients', async () => {
+    mockGetChatPromptResponse.mockResolvedValue(withVisual)
+    const { conversation, privateChat } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    const [visual] = await Message.find({ 'body.type': 'unpack_visual' })
+    const deleted = jest.spyOn(websocketGateway, 'broadcastMessagesDeleted').mockResolvedValue(undefined)
+
+    await transcript.deleteTranscript(conversation)
+
+    expect(await Message.countDocuments({ 'body.type': 'unpack_visual' })).toBe(0)
+    expect(deleted).toHaveBeenCalledWith(
+      conversation._id.toString(),
+      expect.arrayContaining([cardId, visual._id.toString()]),
+      [privateChat.name]
+    )
+  })
+
+  it('removes the visual along with a single card that finished posting after the transcript was cleared', async () => {
+    mockGetChatPromptResponse.mockResolvedValue(withVisual)
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+
+    await transcript.deleteUnpackCards(conversation._id, { _id: cardId })
+
+    expect(await Message.countDocuments({ 'body.type': 'unpack_visual' })).toBe(0)
+  })
+
+  it("doesn't leave a visual behind when the transcript is cleared while the visual is being saved", async () => {
+    mockGetChatPromptResponse.mockResolvedValue(withVisual)
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const realHandler = messageService.newMessageHandler
+    jest.spyOn(messageService, 'newMessageHandler').mockImplementation(async (...args) => {
+      if ((args[0] as { body?: { type?: string } }).body?.type === 'unpack_visual') {
+        await transcript.deleteTranscript(conversation)
+      }
+      return realHandler(...args)
+    })
+
+    await send(conversation, selectionIn(quoted)).expect(httpStatus.ACCEPTED)
+    await settleBackgroundUnpacks()
+
+    expect(await Message.countDocuments({ 'body.type': 'unpack_explanation' })).toBe(0)
+    expect(await Message.countDocuments({ 'body.type': 'unpack_visual' })).toBe(0)
+  })
+
+  it('removes the visual of an expired card in the retention sweep, even when the visual itself is newer', async () => {
+    mockGetChatPromptResponse.mockResolvedValue(withVisual)
+    const { conversation } = await createEvent()
+    const { quoted } = await seedTranscript(conversation)
+    const cardId = await cardFor(conversation, selectionIn(quoted))
+    await Message.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(cardId) },
+      { $set: { createdAt: new Date(Date.now() - 2 * 60 * SECOND) } }
+    )
+
+    await transcript.deleteUnpackRowsBefore(new Date(Date.now() - 60 * SECOND))
+
+    expect(await Message.countDocuments({ _id: cardId })).toBe(0)
+    expect(await Message.countDocuments({ 'body.type': 'unpack_visual' })).toBe(0)
+  })
 
   it('removes the cards that quote it from Private Chat, and nothing else there', async () => {
     const { conversation, privateChat } = await createEvent()

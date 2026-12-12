@@ -4,7 +4,15 @@ import httpStatus from 'http-status'
 import mongoose from 'mongoose'
 import config from '../config/config.js'
 import logger from '../config/logger.js'
-import { Channel, Conversation, Message, UnpackGroupPost, UnpackPassageExplanation, UnpackRequest } from '../models/index.js'
+import {
+  Channel,
+  Conversation,
+  Message,
+  UnpackGroupPost,
+  UnpackPassageExplanation,
+  UnpackRequest,
+  User
+} from '../models/index.js'
 import ApiError from '../utils/ApiError.js'
 import assertMembership from '../utils/assertMembership.js'
 import authChannels, { assertChannelPasscode } from '../utils/authChannels.js'
@@ -12,6 +20,7 @@ import { findMessages, isMessageHidden, loadHideContext } from '../utils/message
 import sleep from '../utils/sleep.js'
 import { getBedrockChat, resolveBedrockModel } from '../agents/helpers/getModelChat.js'
 import transcript from '../agents/helpers/transcript.js'
+import { generateVisualResponse, ImageGenerationResult } from '../agents/eventAssistant/imageGenerator.js'
 import {
   buildPassage,
   chunksStillSaved,
@@ -26,7 +35,7 @@ import {
   UNPACK_CONTEXT_AFTER_SECONDS,
   UNPACK_MAX_PASSAGES
 } from '../agents/helpers/unpackPassage.js'
-import { getConversationType } from '../conversations/index.js'
+import { getConversationType, isFeatureEnabled } from '../conversations/index.js'
 import isPreEventWindowOpen from './conversation.service/preEventWindow.js'
 import schedule from '../jobs/schedule.js'
 import messageService, { agentResponseToMessageData } from './message.service.js'
@@ -51,7 +60,10 @@ import {
   UnpackPreviewExplanation,
   UnpackRange,
   UnpackTranscriptChunk,
-  TRANSCRIPT_CHANNEL
+  UnpackVisual,
+  UnpackVisualImage,
+  TRANSCRIPT_CHANNEL,
+  UNPACK_VISUAL_TYPE
 } from '../types/index.types.js'
 
 // Higher than the "Catch me up" limit: someone reading along may pick several passages in a row
@@ -74,7 +86,7 @@ const UNPACK_AUTO_POST_FOOTER =
 const UNPACK_WAIT_POLL_MS = 250
 const UNPACK_WAIT_SLOW_POLL_MS = 1000
 const UNPACK_WAIT_FAST_POLLING_MS = 1000
-// About two and a half times a typical answer, with room for a visual's description, alt text, and caption
+// About two and a half times a typical answer, with room for a visual's description and alt text
 const UNPACK_MAX_OUTPUT_TOKENS = 1500
 const UNPACK_CHUNK_BATCH = 100
 const UNPACK_PENDING_CHECK_ATTEMPTS = 3
@@ -94,7 +106,11 @@ export const UNPACK_TIMING = {
   // How long a share waits for another post of the same passage to finish before asking to try again
   groupPostWaitMs: 10 * 1000,
   // Every send past the threshold retries the automatic post, so a failing model would otherwise be called each time
-  automaticPostRetryMs: 60 * 1000
+  automaticPostRetryMs: 60 * 1000,
+  // Image models usually take 10 to 30 seconds; past this the card says the drawing failed
+  visualDeadlineMs: 90 * 1000,
+  // Longer than the deadline, so the check only finds drawings that died with their server
+  visualCheckDelayMs: 2 * 60 * 1000
 }
 
 const backgroundWork = new Set<Promise<unknown>>()
@@ -259,8 +275,8 @@ async function cardSaved(conversationId: mongoose.Types.ObjectId, messageId: mon
 
 // A card never holds the visual
 function cardToPreview(card: UnpackExplanation & { headline: string; range: UnpackRange }): UnpackPreviewExplanation {
-  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline } = card
-  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, terms, headline, visual: null }
+  const { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, headline } = card
+  return { range, chunkIds, passage, quote, whatTheyreSaying, whyItMatters, headline, terms: [], visual: null }
 }
 
 /**
@@ -439,8 +455,8 @@ function sharedFields(explanation: ReadyUnpackPassageExplanation) {
     quote: explanation.quote,
     whatTheyreSaying: explanation.whatTheyreSaying,
     whyItMatters: explanation.whyItMatters,
-    terms: explanation.terms ?? [],
-    headline: explanation.headline
+    headline: explanation.headline,
+    terms: [] as []
   }
 }
 
@@ -465,6 +481,131 @@ async function postToPrivateChat(event: UnpackEvent, userId: mongoose.Types.Obje
     agentResponseToMessageData({ visible: true, ...response, channels: [channel] }, event.assistant),
     event.assistant
   )
+}
+
+/** The visual to draw for a card of this explanation, if any. The assistant's own posts have no `userId`. */
+async function visualFor(conversation, explanation: ReadyUnpackPassageExplanation, userId?: mongoose.Types.ObjectId) {
+  if (!explanation.visual || !isFeatureEnabled(conversation, 'visualPreference')) return null
+  if (!userId) return explanation.visual
+  const user = await User.findById(userId).select('preferences').lean()
+  // On unless turned off: the user model defaults it to on, and older accounts have no value
+  return user?.preferences?.visualResponse === false ? null : explanation.visual
+}
+
+// One visual message per card, so a second post of a card's visual fails on the unique `_id`
+const visualMessageId = (cardId: mongoose.Types.ObjectId) => stableMessageId('unpackVisual', cardId)
+
+function drawnVisualBody(cardId: mongoose.Types.ObjectId, image: UnpackVisualImage) {
+  return {
+    type: UNPACK_VISUAL_TYPE,
+    sourceMessage: cardId.toString(),
+    status: 'drawn',
+    media: [{ type: 'image', data: image.data, mimeType: image.mimeType }],
+    altText: image.altText,
+    text: `Visual for the explanation above: ${image.altText}`
+  }
+}
+
+function failedVisualBody(cardId: mongoose.Types.ObjectId) {
+  return {
+    type: UNPACK_VISUAL_TYPE,
+    sourceMessage: cardId.toString(),
+    status: 'failed',
+    text: "The assistant couldn't draw a visual for the explanation above."
+  }
+}
+
+/**
+ * Posts a card's visual message in the card's channel, as the card's author, so hiding that author hides it too.
+ * Chat adapters such as Zoom already got the card as text and can't show the image, so they get nothing.
+ */
+async function postVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, body) {
+  const conversationId = event.conversation._id
+  const [card] = await findMessages(conversationId, 'admin', { _id: cardId }, { select: 'owner channels', lean: true })
+  if (!card) return
+  const channel = await Channel.findOne({ _id: { $in: event.conversation.channels }, name: { $in: card.channels } })
+  if (!channel) return
+  const sharer = card.owner.equals(event.assistant._id) ? null : await User.findById(card.owner)
+  const messageId = visualMessageId(cardId)
+  const message = sharer
+    ? { _id: messageId, conversation: conversationId, body, bodyType: 'multimodal', channels: [channel] }
+    : agentResponseToMessageData(
+        { visible: true, message: body, messageType: 'multimodal', messageId, channels: [channel] },
+        event.assistant
+      )
+  try {
+    await messageService.newMessageHandler(message, sharer ?? event.assistant, null, {
+      serverCard: true,
+      skipAdapters: true
+    })
+  } catch (error) {
+    if (isDuplicateKey(error)) return
+    throw error
+  }
+  // Clearing the transcript removes the card; one cleared after the check above would leave this visual behind
+  if (!(await cardSaved(conversationId, cardId))) {
+    await transcript.deleteUnpackCards(conversationId, { _id: messageId })
+  }
+}
+
+/** Draws a card's visual and posts it, or posts a note that drawing failed. */
+async function drawVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, visual: UnpackVisual, quote: string) {
+  const startedAt = Date.now()
+  const result: ImageGenerationResult = await beforeDeadline(
+    generateVisualResponse(visual.description, quote, undefined, { writeAltText: true }),
+    startedAt + UNPACK_TIMING.visualDeadlineMs
+  ).catch(() => ({ success: false, error: `it took longer than ${UNPACK_TIMING.visualDeadlineMs} ms` }))
+  if (!result.success || !result.imageData) {
+    logger.warn(`unpack: could not draw a visual for card ${cardId}: ${result.error}`)
+    await postVisual(event, cardId, failedVisualBody(cardId))
+    return
+  }
+  logger.info(`unpack: drew visual for card ${cardId} ms=${Date.now() - startedAt}`)
+  const image = {
+    data: result.imageData,
+    mimeType: result.mimeType ?? 'image/png',
+    altText: result.altText ?? visual.altText
+  }
+  await postVisual(event, cardId, drawnVisualBody(cardId, image))
+}
+
+/**
+ * Starts drawing a posted card's visual. The drawing runs in memory, so a check is scheduled first: if the server
+ * stops mid-drawing, the check posts the failure note and the card doesn't wait forever.
+ */
+async function startVisual(event: UnpackEvent, cardId: mongoose.Types.ObjectId, visual: UnpackVisual, quote: string) {
+  try {
+    await schedule.unpackVisualCheck(new Date(Date.now() + UNPACK_TIMING.visualCheckDelayMs), {
+      cardId: cardId.toString(),
+      conversationId: event.conversation._id.toString()
+    })
+  } catch (error) {
+    logger.error(`unpack: could not schedule the visual check for card ${cardId}`, error)
+  }
+  runInBackground(drawVisual(event, cardId, visual, quote), `drawing a visual for card ${cardId}`)
+}
+
+/** Posts the failure note for a card whose visual never arrived. Does nothing once the card has one, or is gone. */
+const finishVisual = async (cardId: string, conversationId: string) => {
+  const event = await loadEventForPosting(new mongoose.Types.ObjectId(conversationId))
+  if (!event) return
+  const card = new mongoose.Types.ObjectId(cardId)
+  await postVisual(event, card, failedVisualBody(card))
+}
+
+/** The sharer's finished image, or the visual to draw for the room when their card has none to copy. */
+async function visualForShare(conversationId: mongoose.Types.ObjectId, cardId: mongoose.Types.ObjectId, ask) {
+  const [sharerVisual] = await findMessages(
+    conversationId,
+    'admin',
+    { _id: visualMessageId(cardId), 'body.status': 'drawn' },
+    { select: 'body', lean: true }
+  )
+  const [media] = sharerVisual?.body.media ?? []
+  if (media) return { image: { data: media.data, mimeType: media.mimeType, altText: sharerVisual.body.altText } }
+  if (!ask.explanation) return null
+  const explanation = await UnpackPassageExplanation.findById(ask.explanation).select('visual').lean()
+  return explanation?.visual ? { visual: explanation.visual } : null
 }
 
 /**
@@ -518,6 +659,9 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
   )
   if (!ask) return
   const card = toCard(explanation, 'privateChat')
+  if (ask.sentAt) card.requestedAt = ask.sentAt.toISOString()
+  const visual = await visualFor(event.conversation, explanation, ask.user)
+  if (visual) card.expectsVisual = true
   // eslint-disable-next-line no-use-before-define
   if (await isSharingDisabled(ask.conversation, card, ask.user)) card.sharingDisabled = true
   try {
@@ -543,6 +687,7 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     throw transcriptGone()
   }
   await UnpackRequest.updateOne({ _id: askId }, { $unset: { postingCard: 1 } })
+  if (visual) await startVisual(event, answerId, visual, explanation.quote)
   // eslint-disable-next-line no-use-before-define
   runInBackground(announceAsk(event, ask), `announcing ask ${askId} in ${ask.conversation}`)
 }
@@ -670,7 +815,10 @@ const previewPassage = async (conversationId: string, user, selection: UnpackRan
       askId: sent.ask._id.toString(),
       explanation: sent.explanation,
       askCounts: await countAskers(conversation._id, passageChunkIds(passage), user._id),
-      sentToPrivateChat: { messageId: sent.card._id.toString(), sentAt: sent.card.createdAt.toISOString() }
+      sentToPrivateChat: {
+        messageId: sent.card._id.toString(),
+        sentAt: (sent.ask.sentAt ?? sent.card.createdAt).toISOString()
+      }
     }
   }
   const ask = await findOrCreateAsk(conversation._id, user, passage)
@@ -726,8 +874,8 @@ const sendPassage = async (
   if (ask.status === 'previewed') {
     if (await needsModelCall(passage.key)) await enforceModelCallLimit(ask)
     const stored = await UnpackRequest.updateOne(
-      { _id: ask._id, status: 'previewed' },
-      { $addToSet: { destinations: destination } }
+      { _id: ask._id, status: 'previewed', destinations: { $ne: destination } },
+      { $push: { destinations: destination }, $set: { sentAt: new Date() } }
     )
     storedDestination = stored.modifiedCount === 1
     // Claimed after the destination is stored, so any write that finishes or fails from now on includes this ask
@@ -829,7 +977,7 @@ const finishPendingAsk = async (askId: string, attempt: number) => {
 // The post carries the participant's name, so the footer says the words are the assistant's, not theirs
 function toGroupChatCard(card: UnpackExplanation, assistant, pseudonym: string): UnpackExplanation {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { groupChatShare, sharingDisabled: _sharingDisabled, ...shared } = card
+  const { groupChatShare, sharingDisabled: _sharingDisabled, requestedAt: _requestedAt, ...shared } = card
   const footer = `${pseudonym} shared this explanation from ${assistant.agentConfig.botName}.`
   return { ...shared, destination: 'groupChat', footer, text: `${card.text}\n\n${footer}` }
 }
@@ -1319,13 +1467,16 @@ async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.Obj
     throw error
   }
   const card = toCard(explanation, 'groupChat')
-  await postGroupCard(
+  const visual = await visualFor(conversation, explanation)
+  if (visual) card.expectsVisual = true
+  const posted = await postGroupCard(
     event,
     groupChat,
     assistant,
     { ...card, askCount, footer: UNPACK_AUTO_POST_FOOTER, text: `${card.text}\n\n${UNPACK_AUTO_POST_FOOTER}` },
     { messageId, rowId: row._id }
   )
+  if (posted && visual) await startVisual(event, messageId, visual, explanation.quote)
 }
 
 async function announceAsk(event: UnpackEvent, ask) {
@@ -1384,14 +1535,21 @@ const sharePassage = async (
   )
   if (!card) throw cardNotFound()
   const { pseudonym } = resolveDisplayName(user, event.conversation)
-  const result = await postToGroupChat(
-    event,
-    groupChat,
-    user,
-    ask._id,
-    toGroupChatCard(card.body, event.assistant, pseudonym)
-  )
+  const groupCard = toGroupChatCard(card.body, event.assistant, pseudonym)
+  // The room's own setting decides, not the sharer's preference that shaped their card
+  const source = isFeatureEnabled(event.conversation, 'visualPreference')
+    ? await visualForShare(event.conversation._id, card._id, ask)
+    : null
+  if (source) groupCard.expectsVisual = true
+  else delete groupCard.expectsVisual
+  const sharedBefore = card.body.groupChatShare?.status === 'sent'
+  const result = await postToGroupChat(event, groupChat, user, ask._id, groupCard)
   await saveShareOnCard(event.conversation._id, card._id, result)
+  if (result?.status === 'sent' && source && !sharedBefore) {
+    const postId = new mongoose.Types.ObjectId(result.messageId)
+    if (source.image) await postVisual(event, postId, drawnVisualBody(postId, source.image))
+    else await startVisual(event, postId, source.visual, card.body.quote)
+  }
   return result
 }
 
@@ -1452,6 +1610,7 @@ export default {
   sharePassage,
   listAskedPassages,
   finishPendingAsk,
+  finishVisual,
   refreshSharingDisabled,
   announceGroupPostVisibility
 }
