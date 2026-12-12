@@ -97,7 +97,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.visual).toBeNull()
   })
 
-  it('gives a drawable visual, with alt text and a caption, for a trend over time', async () => {
+  it('gives a drawable visual, with alt text, for a trend over time', async () => {
     const trend = chunkAt(
       'Our outage minutes fell from 400 in 2021 to 250 in 2022, then 90 in 2023, and just 20 last year.',
       20
@@ -108,6 +108,6 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.visual).not.toBeNull()
     expect(sections.visual!.description.length).toBeGreaterThan(0)
     expect(sections.visual!.altText.length).toBeGreaterThan(0)
-    expect(sections.visual!.caption.length).toBeGreaterThan(0)
+    expect(sections.visual).not.toHaveProperty('caption')
   })
 })

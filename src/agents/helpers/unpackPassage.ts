@@ -35,7 +35,7 @@ Write these, in this order:
 - whatTheyreSaying: at most three sentences restating the passage in plain language. Make the first sentence make sense on its own, since it may be shown alone as a preview.
 - whyItMatters: one or two sentences on how the passage connects to the event topic or the speaker's larger point. The transcript after the passage often shows where the speaker was going.
 - headline: a title under 12 words for sharing the explanation with the room, for example: What the speaker meant by "doctrinal half-life".
-- visual: null, unless a simple chart or diagram would clearly help someone follow the passage, such as a trend over time, a process with steps, a comparison, or a structure. Use null for a definition or an argument. When you include one, give a description an illustrator could draw from, altText describing the finished image for someone who can't see it, and a short caption. Only use numbers the speaker gave.
+- visual: null, unless a simple chart or diagram would clearly help someone follow the passage, such as a trend over time, a process with steps, a comparison, or a structure. Use null for a definition or an argument. When you include one, give a description an illustrator could draw from, and altText describing the finished image for someone who can't see it. Only use numbers the speaker gave.
 
 Explain only the passage. Use the surrounding transcript to understand it, not as more material to explain. Don't add claims the speaker didn't make.
 
@@ -58,7 +58,7 @@ const unpackPassageSectionsSchema = z.object({
   whatTheyreSaying: z.string(),
   whyItMatters: z.string(),
   headline: z.string(),
-  visual: z.object({ description: z.string(), altText: z.string(), caption: z.string() }).nullable()
+  visual: z.object({ description: z.string(), altText: z.string() }).nullable()
 })
 
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' })

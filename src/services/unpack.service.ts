@@ -4,7 +4,15 @@ import httpStatus from 'http-status'
 import mongoose from 'mongoose'
 import config from '../config/config.js'
 import logger from '../config/logger.js'
-import { Channel, Conversation, Message, UnpackGroupPost, UnpackPassageExplanation, UnpackRequest } from '../models/index.js'
+import {
+  Channel,
+  Conversation,
+  Message,
+  UnpackGroupPost,
+  UnpackPassageExplanation,
+  UnpackRequest,
+  User
+} from '../models/index.js'
 import ApiError from '../utils/ApiError.js'
 import assertMembership from '../utils/assertMembership.js'
 import authChannels, { assertChannelPasscode } from '../utils/authChannels.js'
@@ -12,6 +20,7 @@ import { findMessages, loadHideContext } from '../utils/messageVisibility.js'
 import sleep from '../utils/sleep.js'
 import { getBedrockChat, resolveBedrockModel } from '../agents/helpers/getModelChat.js'
 import transcript from '../agents/helpers/transcript.js'
+import { generateVisualResponse, ImageGenerationResult } from '../agents/eventAssistant/imageGenerator.js'
 import {
   buildPassage,
   chunksStillSaved,
@@ -46,7 +55,9 @@ import {
   UnpackPreviewExplanation,
   UnpackRange,
   UnpackTranscriptChunk,
-  TRANSCRIPT_CHANNEL
+  UnpackVisualCard,
+  TRANSCRIPT_CHANNEL,
+  UNPACK_VISUAL_TYPE
 } from '../types/index.types.js'
 
 // Higher than the "Catch me up" limit: someone reading along may pick several passages in a row
@@ -89,7 +100,13 @@ export const UNPACK_TIMING = {
   // How long a share waits for another post of the same passage to finish before asking to try again
   groupPostWaitMs: 10 * 1000,
   // Every send past the threshold retries the automatic post, so a failing model would otherwise be called each time
-  automaticPostRetryMs: 60 * 1000
+  automaticPostRetryMs: 60 * 1000,
+  // Image models usually take 10 to 30 seconds; past this the card says the drawing failed
+  visualDeadlineMs: 90 * 1000,
+  // Longer than the deadline, so only a drawing whose server stopped is taken over
+  staleVisualMs: 2 * 60 * 1000,
+  // Each drawing is paid for, so a failing image model is tried at most this often per explanation
+  visualRetryMs: 60 * 1000
 }
 
 const backgroundWork = new Set<Promise<unknown>>()
@@ -457,6 +474,135 @@ async function postToPrivateChat(event: UnpackEvent, userId: mongoose.Types.Obje
     agentResponseToMessageData({ visible: true, ...response, channels: [channel] }, event.assistant),
     event.assistant
   )
+  return channel
+}
+
+function isVisualsOn(conversation): boolean {
+  const saved = conversation.features?.find((feature) => feature.name === 'visualPreference')
+  if (saved) return saved.enabled !== false
+  const conversationType = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
+  return conversationType?.features?.find(({ name }) => name === 'visualPreference')?.default === true
+}
+
+/** Whether a card of this explanation gets a visual. The assistant's own posts have no `userId`. */
+async function wantsVisual(conversation, explanation: ReadyUnpackPassageExplanation, userId?: mongoose.Types.ObjectId) {
+  if (!explanation.visual || !isVisualsOn(conversation)) return false
+  if (!userId) return true
+  const user = await User.findById(userId).select('preferences').lean()
+  // On unless turned off: the user model defaults it to on, and older accounts have no value
+  return user?.preferences?.visualResponse !== false
+}
+
+function visualMessageBody(explanation: IUnpackPassageExplanation, cardId: mongoose.Types.ObjectId) {
+  const sourceMessage = cardId.toString()
+  const image = explanation.visualImage
+  if (explanation.visualStatus === 'drawn' && image?.data) {
+    return {
+      type: UNPACK_VISUAL_TYPE,
+      sourceMessage,
+      status: 'drawn',
+      media: [{ type: 'image', data: image.data, mimeType: image.mimeType }],
+      altText: image.altText,
+      text: `Visual for the explanation above: ${image.altText}`
+    }
+  }
+  return {
+    type: UNPACK_VISUAL_TYPE,
+    sourceMessage,
+    status: 'failed',
+    text: "The assistant couldn't draw a visual for the explanation above."
+  }
+}
+
+async function postVisual(event: UnpackEvent, explanation: IUnpackPassageExplanation, card: UnpackVisualCard) {
+  const channel = await Channel.findById(card.channel)
+  // Clearing the transcript removes the card, and a visual posted after that would be left behind
+  if (!channel || !(await cardSaved(explanation.conversation, card.message))) return
+  try {
+    await messageService.newMessageHandler(
+      agentResponseToMessageData(
+        {
+          visible: true,
+          message: visualMessageBody(explanation, card.message),
+          messageType: 'multimodal',
+          messageId: stableMessageId('unpackVisual', card.message),
+          channels: [channel]
+        },
+        event.assistant
+      ),
+      event.assistant,
+      null,
+      { serverCard: true }
+    )
+  } catch (error) {
+    // Each card has one visual message ID, so another request already posted this card's visual
+    if (!isDuplicateKey(error)) throw error
+  }
+}
+
+/** Posts the image, or a note that drawing failed, to each card still waiting on this explanation's visual. */
+async function settleWaitingCards(event: UnpackEvent, explanationId: mongoose.Types.ObjectId) {
+  const explanation = await UnpackPassageExplanation.findById(explanationId).select('+visualImage.data')
+  if (!explanation || (explanation.visualStatus !== 'drawn' && explanation.visualStatus !== 'failed')) return
+  for (const card of explanation.visualCards ?? []) {
+    try {
+      await postVisual(event, explanation, card)
+      await UnpackPassageExplanation.updateOne({ _id: explanationId }, { $pull: { visualCards: { message: card.message } } })
+    } catch (error) {
+      logger.error(`unpack: could not post the visual for card ${card.message}`, error)
+    }
+  }
+}
+
+async function drawVisual(event: UnpackEvent, claimed: IUnpackPassageExplanation) {
+  const startedAt = Date.now()
+  const claim = { _id: claimed._id, visualStatus: 'drawing', visualDrawingSince: claimed.visualDrawingSince }
+  let result: ImageGenerationResult = { success: false, error: 'the explanation asks for no visual' }
+  if (claimed.visual) {
+    result = await beforeDeadline(
+      generateVisualResponse(claimed.visual.description, claimed.quote),
+      startedAt + UNPACK_TIMING.visualDeadlineMs
+    ).catch((error) => ({ success: false, error: `gave up after the deadline (${error.message})` }))
+  }
+  if (result.success && result.imageData && claimed.visual) {
+    await UnpackPassageExplanation.updateOne(claim, {
+      visualStatus: 'drawn',
+      visualImage: { data: result.imageData, mimeType: result.mimeType ?? 'image/png', altText: claimed.visual.altText },
+      $unset: { visualDrawingSince: 1 }
+    })
+    logger.info(`unpack: drew visual for ${claimed.passageKey} ms=${Date.now() - startedAt}`)
+  } else {
+    await UnpackPassageExplanation.updateOne(claim, {
+      visualStatus: 'failed',
+      visualFailedAt: new Date(),
+      $unset: { visualDrawingSince: 1 }
+    })
+    logger.warn(`unpack: could not draw a visual for ${claimed.passageKey}: ${result.error}`)
+  }
+  await settleWaitingCards(event, claimed._id)
+}
+
+/**
+ * Gets a card its visual, drawing it if no request is drawing it already, or reusing the saved image. The card is
+ * listed on the row before anything else, so a drawing that finishes from then on posts to it too.
+ */
+async function attachVisual(event: UnpackEvent, explanationId: mongoose.Types.ObjectId, card: UnpackVisualCard) {
+  await UnpackPassageExplanation.updateOne({ _id: explanationId }, { $addToSet: { visualCards: card } })
+  const now = Date.now()
+  const claimed = await UnpackPassageExplanation.findOneAndUpdate(
+    {
+      _id: explanationId,
+      $or: [
+        { visualStatus: { $exists: false } },
+        { visualStatus: 'failed', visualFailedAt: { $lte: new Date(now - UNPACK_TIMING.visualRetryMs) } },
+        { visualStatus: 'drawing', visualDrawingSince: { $lte: new Date(now - UNPACK_TIMING.staleVisualMs) } }
+      ]
+    },
+    { visualStatus: 'drawing', visualDrawingSince: new Date(now), $unset: { visualFailedAt: 1 } },
+    { new: true }
+  )
+  if (claimed) await drawVisual(event, claimed)
+  else await settleWaitingCards(event, explanationId)
 }
 
 /**
@@ -511,10 +657,12 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
   if (!ask) return
   const card = toCard(explanation, 'privateChat')
   if (ask.sentAt) card.requestedAt = ask.sentAt.toISOString()
+  if (await wantsVisual(event.conversation, explanation, ask.user)) card.expectsVisual = true
+  let channel
   // eslint-disable-next-line no-use-before-define
   if (await isSharingDisabled(ask.conversation, card, ask.user)) card.sharingDisabled = true
   try {
-    await postToPrivateChat(event, ask.user, {
+    channel = await postToPrivateChat(event, ask.user, {
       message: card,
       messageType: 'json',
       messageId: answerId
@@ -536,6 +684,12 @@ async function postAsk(event: UnpackEvent, askId: mongoose.Types.ObjectId, expla
     throw transcriptGone()
   }
   await UnpackRequest.updateOne({ _id: askId }, { $unset: { postingCard: 1 } })
+  if (card.expectsVisual && channel) {
+    runInBackground(
+      attachVisual(event, explanation._id, { message: answerId, channel: channel._id }),
+      `drawing a visual for card ${answerId}`
+    )
+  }
   // eslint-disable-next-line no-use-before-define
   runInBackground(announceAsk(event, ask), `announcing ask ${askId} in ${ask.conversation}`)
 }
@@ -634,8 +788,13 @@ async function rewriteWithFullerContext(conversation, explanation: ReadyUnpackPa
   try {
     const { before, after, until } = await getPassageContext(conversation._id, passage, new Date())
     const llm = await getBedrockChat(UNPACK_MODEL, { maxTokens: UNPACK_MAX_OUTPUT_TOKENS })
-    const sections = await explainPassage(llm, { topic: conversation.name, passage, before, after })
+    const { visual, ...sections } = await explainPassage(llm, { topic: conversation.name, passage, before, after })
     await UnpackPassageExplanation.updateOne({ _id: explanation._id, status: 'ready' }, { ...sections, contextUntil: until })
+    // A visual drawn, or being drawn, from the old description stays matched to it
+    await UnpackPassageExplanation.updateOne(
+      { _id: explanation._id, status: 'ready', visualStatus: { $exists: false } },
+      { visual }
+    )
   } catch (error) {
     await UnpackPassageExplanation.updateOne(
       { _id: explanation._id, contextUntil: fullUntil },
@@ -1240,13 +1399,16 @@ async function postAutomatically(event: UnpackEvent, chunkId: mongoose.Types.Obj
     throw error
   }
   const card = toCard(explanation, 'groupChat')
-  await postGroupCard(
+  if (await wantsVisual(conversation, explanation)) card.expectsVisual = true
+  const posted = await postGroupCard(
     event,
     groupChat,
     assistant,
     { ...card, askCount, footer: UNPACK_AUTO_POST_FOOTER, text: `${card.text}\n\n${UNPACK_AUTO_POST_FOOTER}` },
     { messageId, rowId: row._id }
   )
+  if (posted && card.expectsVisual)
+    await attachVisual(event, explanation._id, { message: messageId, channel: groupChat._id })
 }
 
 async function announceAsk(event: UnpackEvent, ask) {
@@ -1305,14 +1467,19 @@ const sharePassage = async (
   )
   if (!card) throw cardNotFound()
   const { pseudonym } = resolveDisplayName(user, event.conversation)
-  const result = await postToGroupChat(
-    event,
-    groupChat,
-    user,
-    ask._id,
-    toGroupChatCard(card.body, event.assistant, pseudonym)
-  )
+  const groupCard = toGroupChatCard(card.body, event.assistant, pseudonym)
+  if (!isVisualsOn(event.conversation)) delete groupCard.expectsVisual
+  const result = await postToGroupChat(event, groupChat, user, ask._id, groupCard)
   await saveShareOnCard(event.conversation._id, card._id, result)
+  if (result?.status === 'sent' && groupCard.expectsVisual && ask.explanation) {
+    runInBackground(
+      attachVisual(event, ask.explanation, {
+        message: new mongoose.Types.ObjectId(result.messageId),
+        channel: groupChat._id
+      }),
+      `drawing a visual for Group Chat post ${result.messageId}`
+    )
+  }
   return result
 }
 

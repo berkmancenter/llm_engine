@@ -302,8 +302,11 @@ export type UnpackRequestStatus = (typeof UNPACK_REQUEST_STATUSES)[number]
 export const UNPACK_EXPLANATION_STATUSES = ['generating', 'ready'] as const
 export type UnpackExplanationStatus = (typeof UNPACK_EXPLANATION_STATUSES)[number]
 export const UNPACK_GROUP_POST_STATUSES = ['posting', 'posted'] as const
-// JSON message bodies clients draw as Unpacker cards, so only the server may post them
-export const UNPACK_CARD_TYPES = ['unpack_explanation', 'catch_up_summary']
+export const UNPACK_VISUAL_TYPE = 'unpack_visual'
+// Message bodies clients draw as Unpacker cards or inside them, so only the server may post them
+export const UNPACK_CARD_TYPES = ['unpack_explanation', 'catch_up_summary', UNPACK_VISUAL_TYPE]
+export const UNPACK_VISUAL_STATUSES = ['drawing', 'drawn', 'failed'] as const
+export type UnpackVisualStatus = (typeof UNPACK_VISUAL_STATUSES)[number]
 export type UnpackGroupPostStatus = (typeof UNPACK_GROUP_POST_STATUSES)[number]
 
 // Offsets count UTF-16 code units (JavaScript string indexes) into each chunk's saved body
@@ -330,7 +333,12 @@ export interface UnpackPassage {
 export interface UnpackVisual {
   description: string
   altText: string
-  caption: string
+}
+
+// A card whose visual hasn't been posted yet, and the channel to post it in
+export interface UnpackVisualCard {
+  message: mongoose.Types.ObjectId
+  channel: mongoose.Types.ObjectId
 }
 
 export interface UnpackPassageSections {
@@ -381,6 +389,12 @@ export interface IUnpackPassageExplanation extends Partial<UnpackPassageSections
   status: UnpackExplanationStatus
   generatingSince?: Date
   contextUntil?: Date
+  // Drawn once on the first send that wants it, then reused for every later card of this explanation
+  visualStatus?: UnpackVisualStatus
+  visualDrawingSince?: Date
+  visualFailedAt?: Date
+  visualImage?: { data?: string; mimeType: string; altText: string }
+  visualCards?: UnpackVisualCard[]
   createdAt?: Date
   updatedAt?: Date
 }
@@ -445,6 +459,8 @@ export interface UnpackExplanation {
   whyItMatters: string
   headline?: string
   range?: UnpackRange
+  // Set when a visual message linked to this card will follow, saying it was drawn or that drawing failed
+  expectsVisual?: true
   // Only on Private Chat cards: when the participant pressed Send, which can be well before the card posted
   requestedAt?: string
   // Only on Group Chat posts: says who shared it, or why the assistant posted it

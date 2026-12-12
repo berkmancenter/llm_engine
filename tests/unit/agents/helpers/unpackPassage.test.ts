@@ -369,6 +369,15 @@ describe('explainPassage', () => {
     expect(systemPrompt).not.toMatch(/^- terms:/m)
     expect(result).toEqual(sections)
   })
+  it('asks for a visual as a drawing description and alt text only, with no caption', async () => {
+    const passage = buildPassage(transcript, range(middle, 0, middle, 4))
+
+    await explainPassage({}, { topic: 'Reliability engineering', passage, before: '', after: '' })
+
+    const [, systemPrompt, , , , schema] = mockGetChatPromptResponse.mock.calls[0]
+    expect(Object.keys(schema.shape.visual.unwrap().shape)).toEqual(['description', 'altText'])
+    expect(systemPrompt).not.toMatch(/caption/i)
+  })
 })
 
 describe('toPlainText', () => {
