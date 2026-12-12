@@ -30,6 +30,7 @@ export async function startJobs() {
     await defineJob.pollExpired()
     await defineJob.publicInviteResend()
     await defineJob.unpackPendingAsk()
+    await defineJob.unpackVisualCheck()
   }
 }
 

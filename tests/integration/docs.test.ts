@@ -57,7 +57,8 @@ describe('OpenAPI route', () => {
       expect(UnpackExplanation.required).toEqual(
         expect.arrayContaining(['whatTheyreSaying', 'whyItMatters', 'chunkIds', 'passage', 'text'])
       )
-      expect(UnpackExplanation.properties).not.toHaveProperty('terms')
+      expect(UnpackExplanation.properties.terms).toMatchObject({ type: 'array', deprecated: true, maxItems: 0 })
+      expect(UnpackExplanation.required).not.toContain('terms')
     })
 
     test('describes the passage preview and send endpoints, and a card with no request message', async () => {

@@ -95,8 +95,15 @@ async function deleteUnpackRowsBefore(cutoff: Date) {
   })
     .select('_id')
     .lean()
+  // A visual posts after its card, so it can still be inside the cutoff when its card is past it
+  const visuals = await Message.find({
+    'body.type': UNPACK_VISUAL_TYPE,
+    'body.sourceMessage': { $in: cards.map(({ _id }) => _id.toString()) }
+  })
+    .select('_id')
+    .lean()
   const replies = await findThreadReplies(cards.map(({ _id }) => _id))
-  await Message.deleteMany({ _id: { $in: [...cards, ...replies].map(({ _id }) => _id) } })
+  await Message.deleteMany({ _id: { $in: [...cards, ...visuals, ...replies].map(({ _id }) => _id) } })
 }
 
 /**

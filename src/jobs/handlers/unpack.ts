@@ -9,4 +9,9 @@ const unpackPendingAsk = async (job) => {
   await unpackService.finishPendingAsk(askId, attempt)
 }
 
-export default { unpackPendingAsk }
+/** Posts the failure note for a card whose visual never arrived. Safe to re-run: a card has one visual message ID. */
+const unpackVisualCheck = async (job) => {
+  await unpackService.finishVisual(job.attrs.data.cardId)
+}
+
+export default { unpackPendingAsk, unpackVisualCheck }

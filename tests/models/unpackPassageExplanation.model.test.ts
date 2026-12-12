@@ -53,18 +53,4 @@ describe('UnpackPassageExplanation model', () => {
 
     expect(saved.visual).toBeNull()
   })
-  it('leaves the base64 image out of reads unless it is asked for', async () => {
-    const { _id } = await UnpackPassageExplanation.create({
-      ...generating(),
-      visualStatus: 'drawn',
-      visualImage: { data: 'ZHJhd24taW1hZ2U=', mimeType: 'image/png', altText: 'A falling line.' }
-    })
-
-    const plain = await UnpackPassageExplanation.findById(_id)
-    const withImage = await UnpackPassageExplanation.findById(_id).select('+visualImage.data')
-
-    expect(plain!.visualImage).toMatchObject({ mimeType: 'image/png', altText: 'A falling line.' })
-    expect(plain!.visualImage!.data).toBeUndefined()
-    expect(withImage!.visualImage!.data).toBe('ZHJhd24taW1hZ2U=')
-  })
 })
