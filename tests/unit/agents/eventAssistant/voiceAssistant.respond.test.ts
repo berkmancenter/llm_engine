@@ -184,3 +184,77 @@ describe('voiceAssistant.respond — voice output also posts to chat', () => {
     expect(responses).toEqual([])
   })
 })
+
+describe('voiceAssistant.respond — </voice> paraphrase split', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('speaks only the pre-marker paraphrase as it streams, never the full chat answer', async () => {
+    jest.spyOn(websocketGateway, 'broadcastAgentResponding').mockResolvedValue()
+    const chunkSpy = jest.spyOn(websocketGateway, 'broadcastMessageChunk').mockResolvedValue()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockAnswerQuestion.mockImplementation(async (_userMessage: any, _history: any, options: any) => {
+      options.onChunk('<voice>Lunch is at noon.</voice>')
+      options.onChunk('Full agenda: lunch at noon, then breakouts at one.')
+      return [
+        {
+          visible: true,
+          message: { text: 'Full agenda: lunch at noon, then breakouts at one.' },
+          voiceText: 'Lunch is at noon.',
+          messageType: 'json',
+          channels: []
+        }
+      ]
+    })
+    const context = buildContext({ voiceOutput: true, channels: [transcriptChannel, chatChannel] })
+
+    const responses = await voiceAssistant.respond.call(context, { messages: [] }, msg('hey Berkie what time is lunch'))
+
+    const streamedTexts = chunkSpy.mock.calls.map((call) => call[2].text).filter(Boolean)
+    expect(streamedTexts).toEqual(['Lunch is at noon.'])
+    // The full, unmarked answer still goes to chat.
+    expect(responses[0].message.text).toBe('Full agenda: lunch at noon, then breakouts at one.')
+  })
+
+  it('broadcasts the parsed voiceText as the fallback chunk for a path that never streams live', async () => {
+    jest.spyOn(websocketGateway, 'broadcastAgentResponding').mockResolvedValue()
+    const chunkSpy = jest.spyOn(websocketGateway, 'broadcastMessageChunk').mockResolvedValue()
+    mockAnswerQuestion.mockResolvedValue([
+      {
+        visible: true,
+        message: { text: 'Full agenda: lunch at noon, then breakouts at one.' },
+        voiceText: 'Lunch is at noon.',
+        messageType: 'json',
+        channels: []
+      }
+    ])
+    const context = buildContext({ voiceOutput: true, channels: [transcriptChannel, chatChannel] })
+
+    await voiceAssistant.respond.call(context, { messages: [] }, msg('hey Berkie what time is lunch'))
+
+    const fallbackChunkCall = chunkSpy.mock.calls.find((call) => call[2].text)
+    expect(fallbackChunkCall?.[2].text).toBe('Lunch is at noon.')
+  })
+
+  it('degrades to speaking and posting the full text unchanged when no voiceText was parsed', async () => {
+    jest.spyOn(websocketGateway, 'broadcastAgentResponding').mockResolvedValue()
+    const chunkSpy = jest.spyOn(websocketGateway, 'broadcastMessageChunk').mockResolvedValue()
+    mockAnswerQuestion.mockResolvedValue([
+      {
+        visible: true,
+        message: { text: 'Lunch is at noon.' },
+        voiceText: null,
+        messageType: 'json',
+        channels: []
+      }
+    ])
+    const context = buildContext({ voiceOutput: true, channels: [transcriptChannel, chatChannel] })
+
+    const responses = await voiceAssistant.respond.call(context, { messages: [] }, msg('hey Berkie what time is lunch'))
+
+    const fallbackChunkCall = chunkSpy.mock.calls.find((call) => call[2].text)
+    expect(fallbackChunkCall?.[2].text).toBe('Lunch is at noon.')
+    expect(responses[0].message.text).toBe('Lunch is at noon.')
+  })
+})

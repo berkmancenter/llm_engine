@@ -12,7 +12,14 @@ import Conversation from '../../models/conversation.model.js'
 import ConversationMembership from '../../models/conversationMembership.model.js'
 import config from '../../config/config.js'
 import { checkBotIntent, matchBotMention, normalizeBotMention } from '../helpers/intentChecks.js'
-import { evaluateVoiceTrigger, extractVoiceQuestion, VOICE_OUTPUT_RULES } from '../helpers/voiceDirectives.js'
+import {
+  evaluateVoiceTrigger,
+  extractVoiceQuestion,
+  VOICE_OUTPUT_RULES,
+  VOICE_SECTION_END_MARKER,
+  parseVoiceSection,
+  createVoiceChunkFilter
+} from '../helpers/voiceDirectives.js'
 import type { IMessage } from '../../types/index.types.js'
 import websocketGateway from '../../websockets/websocketGateway.js'
 import logger from '../../config/logger.js'
@@ -283,13 +290,16 @@ export default verify({
     // consult several before answering.
     const shouldStream = this.agentConfig?.streaming ?? isVoice
     const requestId = (userMessage.source?.requestId as string | undefined) ?? userMessage._id?.toString() ?? conversationId
-    const onChunk = shouldStream
-      ? (text: string) => {
-          websocketGateway
-            .broadcastMessageChunk(conversationId, inputChannelNames, { requestId, text, done: false })
-            .catch((err) => logger.warn(`Failed to broadcast message chunk: ${err}`))
-        }
-      : undefined
+    const broadcastChunk = (text: string) => {
+      websocketGateway
+        .broadcastMessageChunk(conversationId, inputChannelNames, { requestId, text, done: false })
+        .catch((err) => logger.warn(`Failed to broadcast message chunk: ${err}`))
+    }
+    // In voice mode the model streams <voice>short paraphrase</voice>full chat answer in one
+    // generation (see VOICE_OUTPUT_RULES below) — only the paraphrase should ever reach TTS,
+    // filtered here since this is the one place this agent streams live.
+    const voiceFilteredChunk = isVoice ? createVoiceChunkFilter(broadcastChunk) : broadcastChunk
+    const onChunk = shouldStream ? voiceFilteredChunk : undefined
 
     const questionHeader = userMessage.pseudonym ? `## Question from ${userMessage.pseudonym}:` : '## Question:'
     const groupChatLabel = this.agentConfig?.groupChatName
@@ -312,7 +322,7 @@ export default verify({
       undefined,
       chatHistory,
       30,
-      onChunk ? { onChunk } : undefined
+      onChunk ? { onChunk, ...(isVoice && { hardBreakMarker: VOICE_SECTION_END_MARKER }) } : undefined
     )
 
     const responseChannels = this.conversation.channels.filter((channel) => inputChannelNames.includes(channel.name))
@@ -324,15 +334,29 @@ export default verify({
         .catch((err) => logger.warn(`Failed to broadcast final message chunk marker: ${err}`))
     }
 
+    // The model's own answer, not re-derived here: a </voice> marker splits it into the short
+    // spoken paraphrase and the full chat answer in one generation. A missing marker just means
+    // voiceText stays null and chatText is the full response unchanged, same as before this
+    // feature existed (see parseVoiceSection).
+    let voiceText: string | null = null
+    let chatText = response as string
+    if (isVoice) {
+      const parsed = parseVoiceSection(response as string)
+      if (!parsed.voiceText) logger.warn('communityAssistant.voiceOutput: no </voice> marker found in response')
+      voiceText = parsed.voiceText
+      chatText = parsed.chatText
+    }
+
     /** NOTE: we are assuming that a voice output message on the transcript channel will not be created
      *  again by calling clients (i.e. callers can distinguish participant voices from agent voices) */
     return [
       {
         visible: true,
-        message: response,
+        message: chatText,
         messageType: 'text',
         channels: responseChannels,
-        parent: parentMessageId
+        parent: parentMessageId,
+        voiceText
       }
     ]
   },

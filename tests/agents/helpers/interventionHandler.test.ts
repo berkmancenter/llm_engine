@@ -11,7 +11,8 @@ const mockGetTranscript = jest.fn<(...args: any[]) => string>().mockReturnValue(
 jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   getChatPromptResponse: mockGetChatPromptResponse,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getAgentStructuredResponse: jest.fn<(...args: any[]) => Promise<any>>()
+  getAgentStructuredResponse: jest.fn<(...args: any[]) => Promise<any>>(),
+  extractCompleteSentences: jest.fn()
 }))
 
 jest.unstable_mockModule('../src/agents/helpers/transcript.js', () => ({

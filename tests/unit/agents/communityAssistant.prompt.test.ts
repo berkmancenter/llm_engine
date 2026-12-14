@@ -7,7 +7,8 @@ const mockGetAgentStructuredResponse = jest.fn<(...args: any[]) => Promise<any>>
 
 jest.unstable_mockModule('../src/agents/helpers/llmChain.js', () => ({
   getAgentStructuredResponse: mockGetAgentStructuredResponse,
-  getChatPromptResponse: jest.fn()
+  getChatPromptResponse: jest.fn(),
+  extractCompleteSentences: jest.fn()
 }))
 
 const { default: communityAssistant } = await import('../../../src/agents/communityAssistant/communityAssistant.js')

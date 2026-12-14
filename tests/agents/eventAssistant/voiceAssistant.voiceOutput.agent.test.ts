@@ -1,3 +1,4 @@
+/* eslint-disable no-console */
 import { jest } from '@jest/globals'
 import path from 'path'
 import { tool } from '@langchain/core/tools'
@@ -120,6 +121,21 @@ describe('voice assistant voice output mode', () => {
 
       // All other calls should be non-done chunks
       calls.slice(0, -1).forEach((call) => expect(call[2].done).toBe(false))
+
+      // Real-model verification of the </voice> paraphrase split (see voiceDirectives.ts):
+      // what actually streamed should be the short spoken paraphrase, not a duplicate of the
+      // full chat answer, and neither should ever leak the literal tag text.
+      const spokenJoined = calls
+        .slice(0, -1)
+        .map((call) => call[2].text)
+        .join('')
+      console.log(`Voice (streamed): ${spokenJoined}`)
+      console.log(`Chat (full): ${responses[0].message.text}`)
+      expect(spokenJoined).not.toContain('<voice>')
+      expect(spokenJoined).not.toContain('</voice>')
+      expect(responses[0].message.text).not.toContain('<voice>')
+      expect(responses[0].message.text).not.toContain('</voice>')
+      expect(spokenJoined.length).toBeLessThan(responses[0].message.text.length)
     },
     testTimeout
   )
@@ -163,6 +179,21 @@ describe('voice assistant voice output mode', () => {
         expect(typeof call[2].text).toBe('string')
         expect(call[2].text.length).toBeGreaterThan(0)
       })
+
+      // Real-model verification: the no-tools path never streams live, so this fallback chunk
+      // is voiceText when the model produced a </voice> marker — logged rather than asserted
+      // one way, since a missing marker is a handled (if undesirable) degradation, not a bug.
+      console.log(
+        `voiceText parsed: ${responses[0].voiceText ?? '(none — </voice> marker not found, fell back to full text)'}`
+      )
+      console.log(`Voice (fallback chunk): ${fallbackChunks.map((call) => call[2].text).join('')}`)
+      console.log(`Chat (full): ${responses[0].message.text}`)
+      fallbackChunks.forEach((call) => {
+        expect(call[2].text).not.toContain('<voice>')
+        expect(call[2].text).not.toContain('</voice>')
+      })
+      expect(responses[0].message.text).not.toContain('<voice>')
+      expect(responses[0].message.text).not.toContain('</voice>')
     },
     testTimeout
   )

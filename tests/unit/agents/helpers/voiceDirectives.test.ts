@@ -1,10 +1,13 @@
-import { AgentMessageActions, Announcement } from '../../../src/types/index.types.js'
+import { AgentMessageActions, Announcement } from '../../../../src/types/index.types.js'
 import {
   evaluateVoiceTrigger,
   extractVoiceQuestion,
   matchAnnouncementTrigger,
-  VOICE_OUTPUT_RULES
-} from '../../../src/agents/helpers/voiceDirectives.js'
+  VOICE_OUTPUT_RULES,
+  parseVoiceSection,
+  createVoiceChunkFilter,
+  boundVoiceText
+} from '../../../../src/agents/helpers/voiceDirectives.js'
 
 function announcement(name: string): Announcement {
   return { name, body: 'placeholder body' } as Announcement
@@ -32,6 +35,19 @@ describe('VOICE_OUTPUT_RULES', () => {
 
   it('contains the regardless override so it wins over tool citation guidance', () => {
     expect(VOICE_OUTPUT_RULES.toLowerCase()).toContain('regardless')
+  })
+
+  it('tells the model to close the spoken paraphrase with a literal </voice> marker', () => {
+    expect(VOICE_OUTPUT_RULES).toContain('</voice>')
+  })
+
+  it('includes a worked example showing the marker in context, not just a described rule', () => {
+    expect(VOICE_OUTPUT_RULES.toLowerCase()).toContain('example')
+    expect(VOICE_OUTPUT_RULES).toMatch(/<voice>.*<\/voice>/s)
+  })
+
+  it('tells the model the full answer after the marker is unconstrained', () => {
+    expect(VOICE_OUTPUT_RULES.toLowerCase()).toMatch(/no constraints|any length/)
   })
 })
 
@@ -203,5 +219,160 @@ describe('matchAnnouncementTrigger', () => {
     const sponsors = announcement('sponsors')
     expect(matchAnnouncementTrigger('read the sponsors', [kudos, sponsors])).toBe(sponsors)
     expect(matchAnnouncementTrigger('read the kudos', [kudos, sponsors])).toBe(kudos)
+  })
+})
+
+describe('parseVoiceSection', () => {
+  it('splits a well-formed response into the spoken paraphrase and the chat text', () => {
+    const result = parseVoiceSection('<voice>Short version.</voice>Full detailed answer.')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('tolerates a missing opening tag, keyed only on the closing marker', () => {
+    const result = parseVoiceSection('Short version.</voice>Full detailed answer.')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('trims surrounding whitespace on both sides of the marker', () => {
+    const result = parseVoiceSection('<voice>  Short version.  </voice>\n\nFull detailed answer.\n')
+    expect(result).toEqual({ voiceText: 'Short version.', chatText: 'Full detailed answer.' })
+  })
+
+  it('returns voiceText null and the full text unchanged when the marker is missing', () => {
+    const result = parseVoiceSection('Just one plain answer, no marker at all.')
+    expect(result).toEqual({ voiceText: null, chatText: 'Just one plain answer, no marker at all.' })
+  })
+
+  it('strips a leading <voice> tag from chatText when opened but never closed, so it never leaks into chat', () => {
+    const result = parseVoiceSection('<voice>Started the paraphrase but never closed it.')
+    expect(result).toEqual({ voiceText: null, chatText: 'Started the paraphrase but never closed it.' })
+  })
+
+  it('splits on the first closing marker when one appears more than once', () => {
+    const result = parseVoiceSection('<voice>Short.</voice>Detail mentions a literal </voice> string.')
+    expect(result).toEqual({ voiceText: 'Short.', chatText: 'Detail mentions a literal </voice> string.' })
+  })
+})
+
+describe('createVoiceChunkFilter', () => {
+  it('forwards every chunk unchanged when the marker never appears', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('This is the first sentence.')
+    filter(' This is the second.')
+
+    expect(spoken).toEqual(['This is the first sentence.', ' This is the second.'])
+  })
+
+  it('strips a leading <voice> tag from the first chunk', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('forwards only the portion before the marker, even when it lands mid-chunk', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.</voice>Full detailed answer begins here.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('discards every chunk after the one containing the marker', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice>Short paraphrase.</voice>')
+    filter('Full detailed answer, sentence one.')
+    filter(' Sentence two.')
+
+    expect(spoken).toEqual(['Short paraphrase.'])
+  })
+
+  it('never calls onVoiceChunk for an empty remainder before the marker', () => {
+    const spoken: string[] = []
+    const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+    filter('<voice></voice>Full detailed answer.')
+
+    expect(spoken).toEqual([])
+  })
+
+  // Regression coverage for a real failure: when the model never produces </voice> at all, the
+  // designed fallback ("speak everything") used to mean reading an entire, unbounded chat
+  // answer aloud — confirmed live. These pin down that the budget actually stops it.
+  describe('when no </voice> marker is ever found (the degraded "speak everything" case)', () => {
+    it('stops forwarding once the budget is spent, across many separate calls', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      // A long sentence each, no marker anywhere — simulates an entire multi-sentence chat
+      // answer streaming in with no </voice> to cut it off.
+      const sentence = 'This is one reasonably long sentence of a much longer eventual answer.'
+      for (let i = 0; i < 10; i++) filter(`${sentence} `)
+
+      const totalSpoken = spoken.join('').length
+      expect(totalSpoken).toBeLessThan(sentence.length * 10)
+      expect(totalSpoken).toBeGreaterThan(0)
+      // Never cut mid-sentence: every forwarded piece is one of the whole repeated sentences.
+      spoken.forEach((piece) => expect(piece.trim()).toBe(sentence))
+    })
+
+    it('still forwards a single very long piece in full rather than producing nothing', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      const veryLong = `${'A'.repeat(500)}.`
+      filter(veryLong)
+
+      expect(spoken).toEqual([veryLong])
+    })
+
+    it('strips a Markdown link down to its label, and drops a bare URL entirely', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      filter('See [the transcript](https://example.com/t) for more. Also https://example.com/raw here.')
+
+      expect(spoken.join('')).toBe('See the transcript for more. Also here.')
+      expect(spoken.join('')).not.toMatch(/https?:\/\//)
+    })
+
+    it('emits nothing for a chunk that is only a bare URL', () => {
+      const spoken: string[] = []
+      const filter = createVoiceChunkFilter((text) => spoken.push(text))
+
+      filter('https://example.com/only-a-link')
+
+      expect(spoken).toEqual([])
+    })
+  })
+})
+
+describe('boundVoiceText', () => {
+  it('leaves short text unchanged', () => {
+    expect(boundVoiceText('Lunch is at noon.')).toBe('Lunch is at noon.')
+  })
+
+  it('strips a Markdown link down to its label, and drops a bare URL entirely', () => {
+    const result = boundVoiceText('See [the transcript](https://example.com/t) for more. Also https://example.com/raw here.')
+    expect(result).toBe('See the transcript for more. Also here.')
+    expect(result).not.toMatch(/https?:\/\//)
+  })
+
+  it('bounds a long, unbounded fallback answer to whole sentences within the budget', () => {
+    const sentence = 'This is one reasonably long sentence of a much longer eventual answer.'
+    const longAnswer = Array(10).fill(sentence).join(' ')
+
+    const bounded = boundVoiceText(longAnswer)
+
+    expect(bounded.length).toBeLessThan(longAnswer.length)
+    expect(bounded.length).toBeGreaterThan(0)
+    expect(longAnswer).toContain(bounded.split(' ').slice(0, 5).join(' '))
   })
 })
