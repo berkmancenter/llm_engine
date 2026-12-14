@@ -51,7 +51,8 @@ const JobHandlers = {
   expireUnconfirmedConversations: organizerConfirmationHandlers.expireUnconfirmedConversations,
 
   // Unpacker handlers
-  unpackPendingAsk: unpackHandlers.unpackPendingAsk
+  unpackPendingAsk: unpackHandlers.unpackPendingAsk,
+  unpackVisualCheck: unpackHandlers.unpackVisualCheck
 }
 
 export default JobHandlers

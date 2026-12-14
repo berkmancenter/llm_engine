@@ -26,10 +26,9 @@ const unpackPassageExplanationSchema = new mongoose.Schema<IUnpackPassageExplana
     contextUntil: { type: Date },
     whatTheyreSaying: { type: String },
     whyItMatters: { type: String },
-    terms: { type: [{ term: String, text: String, _id: false }], default: undefined },
     headline: { type: String },
     visual: {
-      type: new mongoose.Schema({ description: String, altText: String, caption: String }, { _id: false }),
+      type: new mongoose.Schema({ description: String, altText: String }, { _id: false }),
       default: undefined
     }
   },

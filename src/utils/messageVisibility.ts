@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import mongoose from 'mongoose'
 import Conversation from '../models/conversation.model.js'
 import Message from '../models/message.model.js'
+import { UNPACK_VISUAL_TYPE } from '../types/index.types.js'
 
 /**
  * Single source of truth for who may see an admin-hidden message.
@@ -9,7 +10,8 @@ import Message from '../models/message.model.js'
  * A message is hidden when ANY of these holds:
  *  - an admin hid it (`hiddenByAdmin`),
  *  - its author is in the conversation's `hiddenAuthors` (hide-all; covers past and future posts),
- *  - it replies, directly or transitively, to a hidden message (reply cascade).
+ *  - it replies, directly or transitively, to a hidden message (reply cascade),
+ *  - it is an Unpacker visual (`body.type` 'unpack_visual') drawn for a hidden card (`body.sourceMessage`).
  *
  * Every read path (history, replies, live broadcast, vote:new) decides what one viewer gets by
  * calling `viewMessageFor`; none re-implements the rules above.
@@ -77,7 +79,9 @@ export function isMessageHidden(message: any, ctx: HideContext): boolean {
   const self = idOf(message._id ?? message.id)
   if (self && ctx.hiddenIds.has(self)) return true
   const parent = idOf(message.parentMessage)
-  return !!parent && ctx.hiddenIds.has(parent)
+  if (parent && ctx.hiddenIds.has(parent)) return true
+  const card = message.body?.type === UNPACK_VISUAL_TYPE ? idOf(message.body.sourceMessage) : undefined
+  return !!card && ctx.hiddenIds.has(card)
 }
 
 /**
@@ -142,7 +146,10 @@ export async function loadHideContext(
     const replies: any[] = await Message.find({
       conversation: conversationId,
       channels: { $in: HIDEABLE_CHANNELS },
-      parentMessage: { $in: frontier }
+      $or: [
+        { parentMessage: { $in: frontier } },
+        { 'body.type': UNPACK_VISUAL_TYPE, 'body.sourceMessage': { $in: frontier } }
+      ]
     })
       .select('_id')
       .lean()
@@ -211,7 +218,11 @@ export async function populateMessagesForModel(
   extraMatch: Record<string, unknown> = {}
 ): Promise<HideContext> {
   const ctx = await loadHideContext(conversation._id)
-  await conversation.populate([{ path: 'messages', match: { ...extraMatch, ...matchFromContext(ctx) } }, ...extraPaths])
+  // Every new post runs this load over the whole event, and image data runs to megabytes that no model reads
+  await conversation.populate([
+    { path: 'messages', match: { ...extraMatch, ...matchFromContext(ctx) }, select: '-body.media' },
+    ...extraPaths
+  ])
   if (conversation.messages) contextByList.set(conversation.messages, ctx)
   return ctx
 }

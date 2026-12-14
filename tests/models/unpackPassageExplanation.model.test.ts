@@ -47,12 +47,10 @@ describe('UnpackPassageExplanation model', () => {
       status: 'ready',
       whatTheyreSaying: 'Missing the target uses up the budget for mistakes.',
       whyItMatters: 'It explains why feature work stops.',
-      terms: [{ term: 'error budget', text: 'How much failure is allowed.' }],
       headline: "What the speaker meant by 'error budget'",
       visual: null
     })
 
-    expect(saved.terms).toHaveLength(1)
     expect(saved.visual).toBeNull()
   })
 })

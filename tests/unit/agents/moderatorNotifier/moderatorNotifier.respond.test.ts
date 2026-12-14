@@ -40,7 +40,6 @@ function card(destination: 'privateChat' | 'groupChat', extra: Record<string, un
     quote,
     whatTheyreSaying: 'Missing the reliability target uses up the budget for mistakes.',
     whyItMatters: 'Feature work stops next.',
-    terms: [],
     headline,
     text: explanationText,
     ...extra

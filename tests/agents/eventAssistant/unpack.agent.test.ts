@@ -68,7 +68,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     return { passage, sections }
   }
 
-  it('explains only the widened passage, names its terms, and writes a headline', async () => {
+  it('explains only the widened passage and writes a headline', async () => {
     const chunk = chunkAt(
       'If you burn through your error budget, feature work stops until reliability recovers. Lunch is at noon.',
       40
@@ -84,8 +84,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.whatTheyreSaying.split(/(?<=[.!?])\s+/).length).toBeLessThanOrEqual(3)
     expect(sections.whyItMatters.length).toBeGreaterThan(0)
     expect(`${sections.whatTheyreSaying} ${sections.whyItMatters}`).not.toMatch(/lunch|noon/i)
-    expect(sections.terms.length).toBeLessThanOrEqual(3)
-    expect(sections.terms.map(({ term }) => term).join(' ')).toMatch(/error budget/i)
+    expect(sections).not.toHaveProperty('terms')
     expect(sections.headline.length).toBeGreaterThan(0)
     expect(sections.headline.split(/\s+/).length).toBeLessThanOrEqual(15)
   })
@@ -98,7 +97,7 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.visual).toBeNull()
   })
 
-  it('gives a drawable visual, with alt text and a caption, for a trend over time', async () => {
+  it('gives a drawable visual, with alt text, for a trend over time', async () => {
     const trend = chunkAt(
       'Our outage minutes fell from 400 in 2021 to 250 in 2022, then 90 in 2023, and just 20 last year.',
       20
@@ -109,6 +108,6 @@ describe('Event Assistant explains a passage a participant highlighted', () => {
     expect(sections.visual).not.toBeNull()
     expect(sections.visual!.description.length).toBeGreaterThan(0)
     expect(sections.visual!.altText.length).toBeGreaterThan(0)
-    expect(sections.visual!.caption.length).toBeGreaterThan(0)
+    expect(sections.visual).not.toHaveProperty('caption')
   })
 })

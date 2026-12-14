@@ -163,3 +163,17 @@ describe('renderMessageView', () => {
     })
   })
 })
+
+describe('Unpacker visuals', () => {
+  const visual = { _id: 'v1', owner: 'bot-1', channels: ['chat'], body: { type: 'unpack_visual', sourceMessage: 'card-1' } }
+  const cardHidden = ctxFor('omit', { hiddenIds: new Set(['card-1']) })
+
+  it('hides a visual whose card is hidden, even before the visual itself is in the hidden set', () => {
+    expect(isMessageHidden(visual, cardHidden)).toBe(true)
+  })
+
+  it('ignores sourceMessage on other message types', () => {
+    const otherImage = { ...visual, body: { sourceMessage: 'card-1', media: [] } }
+    expect(isMessageHidden(otherImage, cardHidden)).toBe(false)
+  })
+})

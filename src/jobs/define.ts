@@ -83,6 +83,9 @@ const defineJob = {
   },
   unpackPendingAsk: async () => {
     await agenda.define('unpackPendingAsk', { lockLifetime: LLM_JOB_LOCK_LIFETIME }, JobHandlers.unpackPendingAsk)
+  },
+  unpackVisualCheck: async () => {
+    await agenda.define('unpackVisualCheck', JobHandlers.unpackVisualCheck)
   }
 }
 

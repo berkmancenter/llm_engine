@@ -63,9 +63,9 @@ const router = express.Router()
  *                 $ref: '#/components/schemas/Message'
  *       400:
  *         description: >-
- *           Bad request - conversation locked or validation error. Also refused: a `json` body whose `type` is an
- *           Unpacker card (`unpack_explanation` or `catch_up_summary`), since clients draw
- *           those as cards and only the server may post them.
+ *           Bad request - conversation locked or validation error. Also refused: any body whose `type` is an Unpacker
+ *           card or visual (`unpack_explanation`, `catch_up_summary` or `unpack_visual`), including one
+ *           sent as JSON text under any body type, since clients draw those and only the server may post them.
  *         content:
  *           application/json:
  *             schema:
