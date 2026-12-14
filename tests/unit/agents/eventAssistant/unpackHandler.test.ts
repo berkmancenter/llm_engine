@@ -638,11 +638,8 @@ describe('handleUnpackRequest', () => {
   })
 
   describe('when it should not answer', () => {
-    it.each([
-      ['the switch is off', [{ name: 'unpacker', enabled: false }]],
-      ['the event predates the switch', []]
-    ])('stays silent when %s', async (_name, features) => {
-      const { agent, first } = await agentWithTalk({ features })
+    it('stays silent when the switch is off', async () => {
+      const { agent, first } = await agentWithTalk({ features: [{ name: 'unpacker', enabled: false }] })
 
       expect(await handleUnpackRequest(agent, catchUpRequest([first]))).toEqual([])
       expect(mockGetChatPromptResponse).not.toHaveBeenCalled()

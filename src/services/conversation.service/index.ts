@@ -19,7 +19,7 @@ import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
 import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
-import resolveConversationType from '../../conversations/resolver.js'
+import resolveConversationType, { resolveFeatures } from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
 import transcript from '../../agents/helpers/transcript.js'
@@ -471,7 +471,8 @@ const updateConversation = async (conversationBody, user) => {
   }
 
   if (incomingFeatures !== undefined) {
-    conversationDoc.features = incomingFeatures
+    const featureDefs = getConversationType(type ?? conversationDoc.conversationType ?? '')?.features
+    conversationDoc.features = resolveFeatures(incomingFeatures, featureDefs)
     conversationDoc.markModified('features') // Mongoose won't detect changes inside a Mixed array without this
 
     /* When features change without a type change, reconcile agents to match. Type changes
@@ -627,14 +628,21 @@ const updateConversation = async (conversationBody, user) => {
 
     /* Fall back to the conversation's existing features if none were sent with this
        request. Without this, a type-only update would drop all feature-gated agents. */
+    const previousFeatures = conversationDoc.features ?? []
     const resolved = resolveConversationType(
       {
         platforms: effectivePlatforms,
         properties: conversationDoc.properties,
-        features: incomingFeatures ?? conversationDoc.features
+        features: incomingFeatures ?? previousFeatures
       },
       conversationType
     )
+    // Entries the new type doesn't define are kept, so switching back restores those choices
+    conversationDoc.features = [
+      ...resolved.features,
+      ...previousFeatures.filter(({ name }) => !resolved.features.some((feature) => feature.name === name))
+    ]
+    conversationDoc.markModified('features')
 
     for (const agentType of resolved.agentTypes) {
       const agent = await agentService.createAgent(agentType.name, conversationDoc, agentType.properties)
@@ -1119,9 +1127,10 @@ const getFeatures = async (conversationId: string) => {
   // defaults to the conversation type's bot name if the conversation's bot name was not found
   const botName = conv.properties?.botName || convType.properties?.find((prop) => prop.name === 'botName')?.default
 
-  const allFeatures = convType.features
-
-  const featuresWithState = allFeatures.map((feature) => ({ ...feature, enabled: isFeatureEnabled(conv, feature.name) }))
+  const featuresWithState = convType.features.map((feature) => ({
+    ...feature,
+    enabled: isFeatureEnabled(conv, feature.name)
+  }))
   return {
     conversationType: conv.conversationType,
     conversationBotName: botName,

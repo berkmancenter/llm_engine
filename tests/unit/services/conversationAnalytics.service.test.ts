@@ -19,6 +19,7 @@ import conversationAnalyticsService, {
   computeResourceSummary,
   computeTimeToFirstMessage,
   computeTopDeviations,
+  countChannelParticipants,
   countMessageActivity,
   deriveEventPlatform,
   filterEventMessages,
@@ -165,6 +166,19 @@ async function seedDirectChannel(conversation, agent) {
   await conversation.save()
   return userId
 }
+
+describe('countChannelParticipants', () => {
+  it('does not count an agent that was taken off the event but still has private chats on it', async () => {
+    const conversation = await makeConversation()
+    const listedAgent = await seedAgent(conversation)
+    const detachedAgent = await new Agent({ agentType: 'vibesAnalyst', conversation }).save()
+    await seedDirectChannel(conversation, listedAgent)
+    await seedDirectChannel(conversation, listedAgent)
+    await seedDirectChannel(conversation, detachedAgent)
+
+    expect(await countChannelParticipants(conversation)).toBe(3)
+  })
+})
 
 describe('computeConversationMetrics', () => {
   it('computes participation from Mongo and derives attention ratios from the snapshot', async () => {

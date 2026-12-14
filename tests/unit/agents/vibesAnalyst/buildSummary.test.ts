@@ -7,9 +7,9 @@ setupIntTest()
 
 describe('labelActiveAgentTypes', () => {
   it('maps known agent types to their scene-setting labels', () => {
-    expect(labelActiveAgentTypes(['eventAssistant', 'jargonFilterAgent'])).toEqual([
+    expect(labelActiveAgentTypes(['eventAssistant', 'librarian'])).toEqual([
       'an assistant participants could summon',
-      'a jargon filter'
+      'a resource librarian'
     ])
   })
 
@@ -65,14 +65,14 @@ describe('resolveActiveAgentTypeLabels', () => {
 
   it('resolves labels from already-populated agent documents without an extra query', async () => {
     const conversation = await makeConversation()
-    const agent = await seedAgent(conversation, 'jargonFilterAgent')
+    const agent = await seedAgent(conversation, 'librarian')
     const populatedConversation = await Conversation.findById(conversation._id).populate('agents')
-    expect(populatedConversation!.agents[0]).toHaveProperty('agentType', 'jargonFilterAgent')
+    expect(populatedConversation!.agents[0]).toHaveProperty('agentType', 'librarian')
 
     const labels = await resolveActiveAgentTypeLabels(populatedConversation!)
 
-    expect(labels).toEqual(['a jargon filter'])
-    expect(agent.agentType).toBe('jargonFilterAgent')
+    expect(labels).toEqual(['a resource librarian'])
+    expect(agent.agentType).toBe('librarian')
   })
 
   it('returns an empty list when the conversation has no agents', async () => {

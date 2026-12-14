@@ -665,7 +665,6 @@ describe('adapter service tests', () => {
 
       const newUser = await User.findOne({ username: 'Default Prefs User' })
       expect(newUser!.preferences!.visualResponse).toBe(true)
-      expect(newUser!.preferences!.jargonClarification).toBe(true)
     })
 
     it('creates new user with adapter-supplied defaultPreferences when provided', async () => {
@@ -680,7 +679,7 @@ describe('adapter service tests', () => {
         {
           user: {
             username: 'Zoom Prefs User',
-            defaultPreferences: { visualResponse: false, jargonClarification: false }
+            defaultPreferences: { visualResponse: false }
           },
           channels: [{ name: 'participant', direct: false }],
           message: 'Hello!',
@@ -692,7 +691,6 @@ describe('adapter service tests', () => {
 
       const newUser = await User.findOne({ username: 'Zoom Prefs User' })
       expect(newUser!.preferences!.visualResponse).toBe(false)
-      expect(newUser!.preferences!.jargonClarification).toBe(false)
     })
 
     it('does not override preferences of an existing user on subsequent messages', async () => {
@@ -706,14 +704,14 @@ describe('adapter service tests', () => {
       const existingUser = await User.create({
         username: 'Returning User',
         pseudonyms: [{ token: 'some-token', pseudonym: 'Snappy Salmon', active: true }],
-        preferences: { visualResponse: true, jargonClarification: true }
+        preferences: { visualResponse: true }
       })
 
       mockAdapterType.receiveMessage.mockResolvedValue([
         {
           user: {
             username: 'Returning User',
-            defaultPreferences: { visualResponse: false, jargonClarification: false }
+            defaultPreferences: { visualResponse: false }
           },
           channels: [{ name: 'participant', direct: false }],
           message: 'Hello again!',
@@ -725,7 +723,6 @@ describe('adapter service tests', () => {
 
       const user = await User.findById(existingUser._id)
       expect(user!.preferences!.visualResponse).toBe(true)
-      expect(user!.preferences!.jargonClarification).toBe(true)
     })
 
     it('does not create direct channels when adapter has no chat or DM channels configured', async () => {

@@ -263,7 +263,7 @@ const resolvePropertyDefaults = (
   return resolved
 }
 
-const resolveFeatures = (
+export const resolveFeatures = (
   requestedFeatures: Array<{ name: string; enabled?: boolean; config?: Record<string, unknown> }> | undefined,
   featureDefs: FeatureConfig[] | undefined
 ): Feature[] => {

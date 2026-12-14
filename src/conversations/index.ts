@@ -1,6 +1,6 @@
 import eventAssistant from './eventAssistant.js'
 import backChannel from './backChannel.js'
-import type { ConversationType } from '../types/index.types.js'
+import type { ConversationType, FeatureConfig, FeatureHolder } from '../types/index.types.js'
 import chatbot from './chatbot.js'
 import slackCommunityAssistant from './slackCommunityAssistant.js'
 import communityRoom from './communityRoom.js'
@@ -29,15 +29,16 @@ let conversationTypes: Record<string, ConversationType> = { ...defaultConversati
 
 export const getConversationType = (typeName: string): ConversationType | undefined => conversationTypes[typeName]
 
-// A conversation made before a feature existed has no saved setting for it, so it gets the type's default
-export const isFeatureEnabled = (
-  conversation: { conversationType?: string; features?: { name: string; enabled?: boolean }[] },
-  featureName: string
-): boolean => {
-  const saved = conversation.features?.find((feature) => feature.name === featureName)
+export const getFeatureConfig = (conversation: FeatureHolder, featureName: string): FeatureConfig | undefined =>
+  (conversation.conversationType ? getConversationType(conversation.conversationType) : undefined)?.features?.find(
+    ({ name }) => name === featureName
+  )
+
+// Load conversationType with the conversation, or any feature without a saved value reads as off
+export const isFeatureEnabled = (conversation: FeatureHolder, featureName: string): boolean => {
+  const saved = conversation.features?.find(({ name }) => name === featureName)
   if (saved) return saved.enabled !== false
-  const type = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
-  return type?.features?.find(({ name }) => name === featureName)?.default === true
+  return getFeatureConfig(conversation, featureName)?.default === true
 }
 
 export const getAllConversationTypes = (): Record<string, ConversationType> => ({ ...conversationTypes })

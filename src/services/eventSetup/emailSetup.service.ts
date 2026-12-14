@@ -169,8 +169,8 @@ const stripWebinarPanelistBoilerplate = (title: string): string =>
 
 /**
  * Sets each feature to its own default (e.g. moderatorSupport: true, seriesHistory: false). Has
- * to be explicit: leaving `features` unset turns every feature off instead of using the defaults
- * (see resolver.ts's resolveFeatures).
+ * to be explicit: leaving `features` unset creates no feature agents, while features that have
+ * no agents (like the Unpacker) still follow their default.
  */
 const defaultFeatures = (conversationType: ConversationType) =>
   (conversationType.features ?? []).map((feature) => ({ name: feature.name, enabled: feature.default }))

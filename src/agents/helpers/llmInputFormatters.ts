@@ -166,7 +166,7 @@ function formatMultiUserConversationHistory(conversationHistory: ConversationHis
  *
  * Accepts full IChannel objects so it can derive the participant pseudonym from
  * channel.participants as a fallback — needed when a channel contains only agent-sent
- * messages (e.g. a jargon filter DM before the user has replied).
+ * messages (e.g. a check-in DM before the user has replied).
  *
  * Returns a plain string suitable for use as an LLM template variable.
  */
