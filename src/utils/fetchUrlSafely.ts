@@ -1,5 +1,6 @@
 import dns from 'dns'
 import net from 'net'
+import { Agent } from 'undici'
 import logger from '../config/logger.js'
 
 const ALLOWED_SCHEMES = ['http:', 'https:']
@@ -63,15 +64,38 @@ export function isBlockedIp(ip: string): boolean {
   return true // unrecognized format — fail closed
 }
 
-async function hostnameIsSafe(hostname: string): Promise<boolean> {
-  let addresses
-  try {
-    addresses = await dns.promises.lookup(hostname, { all: true, verbatim: true })
-  } catch {
-    return false
-  }
-  return addresses.length > 0 && addresses.every(({ address }) => !isBlockedIp(address))
+export class BlockedAddressError extends Error {}
+
+/* A standalone "is this hostname safe?" check followed by a separate fetch() is a classic DNS-
+   rebinding TOCTOU gap: an attacker's nameserver can return a safe address to this check and a
+   different, internal one moments later when the connection is actually opened (trivial with a
+   low TTL). Fixing it means never doing a second, independent resolution — this function IS the
+   resolution undici uses to open the connection (wired in as a custom `connect.lookup` below), so
+   the exact address validated here is the only one ever connected to for this request. */
+export function safeLookup(
+  hostname: string,
+  options: dns.LookupAllOptions,
+  callback: (err: Error | null, address: string | dns.LookupAddress[], family?: number) => void
+): void {
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (err) {
+      callback(err, address as never, family)
+      return
+    }
+    const resolved = Array.isArray(address) ? address.map((a) => a.address) : [address]
+    const blocked = resolved.find((ip) => isBlockedIp(ip))
+    if (blocked) {
+      callback(new BlockedAddressError(`Blocked address ${blocked} for host ${hostname}`), address, family)
+      return
+    }
+    callback(null, address, family)
+  })
 }
+
+// Shared across requests — undici Agents hold a connection pool and are meant to be reused, not
+// recreated per call. Exported for direct testing (confirming it's actually wired into every
+// fetch call), same reason isBlockedIp/safeLookup are exported.
+export const safeDispatcher = new Agent({ connect: { lookup: safeLookup as never } })
 
 async function readBodyWithCap(response: Response): Promise<string | null> {
   const reader = response.body?.getReader()
@@ -113,15 +137,44 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
       return null
     }
 
-    if (!(await hostnameIsSafe(currentUrl.hostname))) {
-      logger.warn(`fetchUrlSafely: rejected host ${currentUrl.hostname} (private/reserved or unresolvable)`)
+    /* A literal IP (a common SSRF payload shape, e.g. http://169.254.169.254/...) needs no DNS
+       resolution, so undici's connector never calls safeLookup for it at all — it just connects
+       straight to the address, bypassing that check entirely. Checking it directly here has none
+       of the TOCTOU risk a hostname check would: there's no resolution step for an attacker to
+       race, the address already IS the address. Confirmed by direct experiment against undici:
+       safeLookup is never invoked for a literal IP target. */
+    if (net.isIP(currentUrl.hostname) !== 0 && isBlockedIp(currentUrl.hostname)) {
+      logger.warn(`fetchUrlSafely: rejected literal IP ${currentUrl.hostname}`)
+      return null
+    }
+
+    /* 'localhost' gets the same bypass for a different reason: Node has an internal fast-path
+       that resolves it to loopback without ever calling a custom lookup (confirmed the same way).
+       It's reserved by RFC 6761 to always mean loopback regardless of what any resolver says, so
+       there's no rebinding risk in hardcoding this either — its meaning can't be redirected. */
+    if (currentUrl.hostname.toLowerCase() === 'localhost') {
+      logger.warn(`fetchUrlSafely: rejected localhost for ${currentUrl}`)
       return null
     }
 
     // redirect: 'manual' (not the codebase's usual 'error') so each hop can be re-validated
     // before being followed — see the design note on why real article/paper URLs commonly
-    // redirect and blind 'error' would reject too many legitimate submissions.
-    const response = await fetch(currentUrl, { signal, redirect: 'manual' })
+    // redirect and blind 'error' would reject too many legitimate submissions. A real hostname's
+    // safety check happens inside safeDispatcher's custom lookup, at the moment the connection
+    // for THIS hop is actually opened — not as a separate pre-check here.
+    let response: Response
+    try {
+      response = await fetch(currentUrl, { signal, redirect: 'manual', dispatcher: safeDispatcher } as Parameters<
+        typeof fetch
+      >[1])
+    } catch (err) {
+      const cause = (err as { cause?: unknown })?.cause
+      if (err instanceof BlockedAddressError || cause instanceof BlockedAddressError) {
+        logger.warn(`fetchUrlSafely: rejected host ${currentUrl.hostname} (private/reserved or unresolvable)`)
+        return null
+      }
+      throw err
+    }
 
     if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
       const location = response.headers.get('location')!
@@ -153,9 +206,10 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
 
 /**
  * Fetches a fully user-controlled URL for the resource-enrichment feature, with SSRF
- * protections (scheme allowlist, DNS-resolved IP-range check re-run on every redirect hop,
- * size cap, timeout, content-type check). Never throws — any failure degrades to `null`,
- * since a resource save must never fail just because a URL couldn't be fetched.
+ * protections (scheme allowlist, a DNS-rebinding-proof IP-range check pinned to the exact
+ * address connected to — re-applied on every redirect hop since each is a new connection, size
+ * cap, timeout, content-type check). Never throws — any failure degrades to `null`, since a
+ * resource save must never fail just because a URL couldn't be fetched.
  */
 export default async function fetchUrlSafely(rawUrl: string): Promise<string | null> {
   try {

@@ -1,13 +1,14 @@
 import { jest } from '@jest/globals'
 import dns from 'dns'
-import fetchUrlSafely, { isBlockedIp } from '../../../src/utils/fetchUrlSafely.js'
+import fetchUrlSafely, {
+  isBlockedIp,
+  safeLookup,
+  safeDispatcher,
+  BlockedAddressError
+} from '../../../src/utils/fetchUrlSafely.js'
 
 function htmlResponse(body: string, extraHeaders: Record<string, string> = {}) {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/html', ...extraHeaders } })
-}
-
-function lookupResolvesTo(...addresses: { address: string; family: number }[]) {
-  return jest.spyOn(dns.promises, 'lookup').mockResolvedValue(addresses as never)
 }
 
 describe('isBlockedIp', () => {
@@ -42,44 +43,93 @@ describe('isBlockedIp', () => {
   })
 })
 
+describe('safeLookup', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  /* This is the function undici actually uses to resolve DNS when opening the connection (wired
+     in via safeDispatcher's connect.lookup) — not a separate pre-check — so testing it directly
+     is what proves the DNS-rebinding gap is closed: there is no second resolution for an attacker
+     to race against the one validated here. */
+
+  it('calls back with the address for a safe single-address lookup', (done) => {
+    jest.spyOn(dns, 'lookup').mockImplementation(((
+      _host: string,
+      _opts: unknown,
+      cb: (err: null, address: string, family: number) => void
+    ) => {
+      cb(null, '93.184.216.34', 4)
+    }) as never)
+
+    safeLookup('example.com', {} as dns.LookupAllOptions, (err, address) => {
+      expect(err).toBeNull()
+      expect(address).toBe('93.184.216.34')
+      done()
+    })
+  })
+
+  it('calls back with BlockedAddressError for a single blocked address', (done) => {
+    jest.spyOn(dns, 'lookup').mockImplementation(((
+      _host: string,
+      _opts: unknown,
+      cb: (err: null, address: string, family: number) => void
+    ) => {
+      cb(null, '169.254.169.254', 4)
+    }) as never)
+
+    safeLookup('metadata.internal', {} as dns.LookupAllOptions, (err) => {
+      expect(err).toBeInstanceOf(BlockedAddressError)
+      done()
+    })
+  })
+
+  it('calls back with BlockedAddressError when any address in an all:true result is blocked', (done) => {
+    jest.spyOn(dns, 'lookup').mockImplementation(((
+      _host: string,
+      _opts: unknown,
+      cb: (err: null, addresses: { address: string; family: number }[]) => void
+    ) => {
+      cb(null, [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 }
+      ])
+    }) as never)
+
+    safeLookup('multi-homed.example.com', { all: true } as dns.LookupAllOptions, (err) => {
+      expect(err).toBeInstanceOf(BlockedAddressError)
+      done()
+    })
+  })
+
+  it('propagates a genuine DNS error unwrapped', (done) => {
+    const dnsError = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' })
+    jest.spyOn(dns, 'lookup').mockImplementation(((_host: string, _opts: unknown, cb: (err: Error) => void) => {
+      cb(dnsError)
+    }) as never)
+
+    safeLookup('does-not-resolve.example.com', {} as dns.LookupAllOptions, (err) => {
+      expect(err).toBe(dnsError)
+      done()
+    })
+  })
+})
+
 describe('fetchUrlSafely', () => {
   afterEach(() => {
     jest.restoreAllMocks()
   })
 
-  it('rejects a non-http(s) scheme without ever resolving DNS or fetching', async () => {
-    const lookupSpy = jest.spyOn(dns.promises, 'lookup')
+  it('rejects a non-http(s) scheme without ever fetching', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch')
 
     const result = await fetchUrlSafely('file:///etc/passwd')
-
-    expect(result).toBeNull()
-    expect(lookupSpy).not.toHaveBeenCalled()
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it('rejects a hostname that resolves to a private IP', async () => {
-    lookupResolvesTo({ address: '10.0.0.5', family: 4 })
-    const fetchSpy = jest.spyOn(global, 'fetch')
-
-    const result = await fetchUrlSafely('https://internal.example.com/page')
-
-    expect(result).toBeNull()
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it('rejects when any resolved address (not just the first) is private', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 }, { address: '169.254.169.254', family: 4 })
-    const fetchSpy = jest.spyOn(global, 'fetch')
-
-    const result = await fetchUrlSafely('https://multi-homed.example.com/page')
 
     expect(result).toBeNull()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('returns the body text for a safe, static HTML page', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
     jest.spyOn(global, 'fetch').mockResolvedValue(htmlResponse('<p>Hello world</p>'))
 
     const result = await fetchUrlSafely('https://example.com/article')
@@ -87,8 +137,39 @@ describe('fetchUrlSafely', () => {
     expect(result).toBe('<p>Hello world</p>')
   })
 
+  /* A literal IP needs no DNS resolution, so undici's connector never calls safeLookup for it at
+     all (confirmed by direct experiment) — it would otherwise connect straight to a blocked
+     address, bypassing the dispatcher-level check entirely. This has to be caught here instead. */
+  it('rejects a literal blocked IP directly, without ever calling fetch', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch')
+
+    const result = await fetchUrlSafely('http://169.254.169.254/latest/meta-data/')
+
+    expect(result).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('allows a literal public IP through to fetch', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(htmlResponse('<p>ok</p>'))
+
+    const result = await fetchUrlSafely('http://93.184.216.34/page')
+
+    expect(result).toBe('<p>ok</p>')
+    expect(fetchSpy).toHaveBeenCalled()
+  })
+
+  /* 'localhost' gets the same undici bypass for a different reason (an internal fast-path
+     resolves it without calling a custom lookup) — also confirmed by direct experiment. */
+  it('rejects localhost directly, without ever calling fetch', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch')
+
+    const result = await fetchUrlSafely('http://localhost:8080/admin')
+
+    expect(result).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('rejects a non-HTML content type', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
     jest
       .spyOn(global, 'fetch')
       .mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
@@ -99,7 +180,6 @@ describe('fetchUrlSafely', () => {
   })
 
   it('rejects an oversized response', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
     const oversized = 'a'.repeat(11 * 1024 * 1024)
     jest.spyOn(global, 'fetch').mockResolvedValue(htmlResponse(oversized))
 
@@ -109,14 +189,28 @@ describe('fetchUrlSafely', () => {
   })
 
   it('degrades to null (never throws) when fetch itself throws', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error('network error'))
 
     await expect(fetchUrlSafely('https://example.com/down')).resolves.toBeNull()
   })
 
-  it('follows a same-origin-safe redirect and re-validates the new host', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
+  it('degrades to null when the connection is refused at lookup time (the blocked-address path)', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(new BlockedAddressError('blocked'))
+
+    await expect(fetchUrlSafely('https://internal.example.com/page')).resolves.toBeNull()
+  })
+
+  it('also degrades to null when the block surfaces as a wrapped cause (undici’s usual shape)', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(
+      Object.assign(new TypeError('fetch failed'), {
+        cause: new BlockedAddressError('blocked')
+      })
+    )
+
+    await expect(fetchUrlSafely('https://internal.example.com/page')).resolves.toBeNull()
+  })
+
+  it('follows a same-origin-safe redirect', async () => {
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: 'https://example.com/incidents/' } }))
@@ -128,21 +222,22 @@ describe('fetchUrlSafely', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('rejects when a redirect points at a private IP', async () => {
-    const lookupSpy = jest.spyOn(dns.promises, 'lookup')
-    lookupSpy.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }] as never)
-    lookupSpy.mockResolvedValueOnce([{ address: '169.254.169.254', family: 4 }] as never)
-    jest
+  it('uses the SSRF-safe dispatcher on every hop, including after a redirect', async () => {
+    const fetchSpy = jest
       .spyOn(global, 'fetch')
-      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: 'https://example.com/next' } }))
+      .mockResolvedValueOnce(htmlResponse('<p>ok</p>'))
 
-    const result = await fetchUrlSafely('https://example.com/redirect-to-metadata')
+    await fetchUrlSafely('https://example.com/start')
 
-    expect(result).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    for (const call of fetchSpy.mock.calls) {
+      const init = call[1] as (Parameters<typeof fetch>[1] & { dispatcher?: unknown }) | undefined
+      expect(init?.dispatcher).toBe(safeDispatcher)
+    }
   })
 
   it('gives up after too many redirects', async () => {
-    lookupResolvesTo({ address: '93.184.216.34', family: 4 })
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockImplementation(async () => new Response(null, { status: 301, headers: { location: 'https://example.com/next' } }))
