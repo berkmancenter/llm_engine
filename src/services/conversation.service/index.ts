@@ -14,7 +14,7 @@ import adapterService from '../adapter.service.js'
 import channelService from '../channel.service.js'
 import { ConversationDocument } from '../../models/conversation.model.js'
 import { TopicDocument } from '../../models/topic.model.js'
-import { getConversationType, isFeatureEnabled } from '../../conversations/index.js'
+import { getAdminChannelTypeNames, getConversationType, isFeatureEnabled } from '../../conversations/index.js'
 import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
@@ -374,11 +374,18 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     await conversation.save()
   }
 
-  const createdTopicId = conversation.topic?._id?.toString() ?? conversation.topic?.toString()
-  await agentDispatcher.dispatch(
-    { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: createdTopicId },
-    { type: 'conversation', id: conversation._id.toString(), topicId: createdTopicId }
-  )
+  /* Skips the ops bots' own provisioning (numberCruncher, admin, etc. — same adminChannel
+     exclusion numberCruncher's own nightly sweep uses): otherwise creating one of those
+     conversations would post a conversationCreated notice about the very channel the notice is
+     posted into. Everything else still notifies, matching how this codebase already treats "which
+     conversations count" elsewhere (see numberCruncher.ts's nightlySnapshot comment). */
+  if (!conversation.conversationType || !getAdminChannelTypeNames().includes(conversation.conversationType)) {
+    const createdTopicId = conversation.topic?._id?.toString() ?? conversation.topic?.toString()
+    await agentDispatcher.dispatch(
+      { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: createdTopicId },
+      { type: 'conversation', id: conversation._id.toString(), topicId: createdTopicId }
+    )
+  }
 
   return conversation
 }

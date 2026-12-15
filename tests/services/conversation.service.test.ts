@@ -1295,6 +1295,61 @@ describe('Conversation service methods', () => {
     })
   })
 
+  describe('createConversation() conversationCreated dispatch', () => {
+    beforeEach(async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+      resetConversationTypes()
+    })
+
+    test('dispatches conversationCreated for an ordinary event', async () => {
+      const dispatchSpy = jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined)
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Ordinary Event', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      expect(dispatchSpy).toHaveBeenCalledWith(
+        { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: topicOne._id.toString() },
+        { type: 'conversation', id: conversation._id.toString(), topicId: topicOne._id.toString() }
+      )
+    })
+
+    /* Creating one of the ops bots' own conversations (numberCruncher, admin, ...) must not
+       announce itself to the very channel it's being provisioned for. */
+    test('does NOT dispatch conversationCreated for an admin-channel conversation type', async () => {
+      const adminChannelType = {
+        name: 'fakeAdminChannelType',
+        label: 'Fake Admin Channel Type',
+        description: 'A minimal admin-channel type for this test',
+        adminChannel: true,
+        platforms: [],
+        properties: []
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setConversationTypes({ ...getAllConversationTypes(), fakeAdminChannelType: adminChannelType } as any)
+      const dispatchSpy = jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined)
+
+      await conversationService.createConversation(
+        { name: 'Ops Bot Channel', conversationType: 'fakeAdminChannelType', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      // Not a blanket "dispatch was never called" — an instant-start conversation (no
+      // scheduledTime) also dispatches conversationStarted from the same createConversation call,
+      // which is unrelated and must still fire.
+      expect(dispatchSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'conversationCreated' }),
+        expect.anything()
+      )
+    })
+  })
+
   describe('createConversation() autoStop', () => {
     beforeEach(async () => {
       await insertUsers([registeredUser])
