@@ -53,27 +53,71 @@ function linkSecuritySuffix(url: string): string {
   return crypto.createHash('sha256').update(url).digest('hex').slice(0, LINK_SUFFIX_LENGTH)
 }
 
-/* Each link's short code is '<conversation slug>-<link key>-<suffix>' (e.g.
-   'spring-report-moderator-a1b2c3'), scoped per platform+key so the links on one conversation
-   never collide with each other — except 'participant', which omits the key (e.g.
-   'spring-report-a1b2c3') since it's the default/most-shared link and doesn't need a label to be
-   understood. Every key, participant included, still gets the security suffix — see
-   linkSecuritySuffix. The long url is stable across updates (derived from the conversation id +
-   channel passcodes, neither of which change on edit), so a previously-shortened link is reused
-   as-is rather than re-requested — and since the suffix is derived from that same url, any change
-   to the url (a passcode rotation, say) changes the suffix too and correctly forces a new short
-   link instead of silently reusing a stale one. A renamed conversation changes its slug, so its
-   code no longer matches any previous short link and a new one is created instead of reusing the
-   (now differently-coded) old one. */
+const SLUG_STOPWORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'of',
+  'in',
+  'on',
+  'to',
+  'into',
+  'for',
+  'and',
+  'or',
+  'but',
+  'nor',
+  'is',
+  'are',
+  'was',
+  'were',
+  'with',
+  'at',
+  'by',
+  'from',
+  'about',
+  'as',
+  'up',
+  'out',
+  'over'
+])
+
+// The last two meaningful (non-stopword) hyphen-separated words of a slug tend to be its most
+// distinctive ones (English titles usually end on the subject, not a filler word) — e.g.
+// 'thinking-like-a-rogue-agent' -> 'rogue-agent'. Stopwords are filtered out first so one
+// landing in last place — 'the-great-debate-of-2024' -> 'of-2024' unfiltered — doesn't win a
+// slot; falls back to the unfiltered last two (or whatever's there) if filtering empties the list.
+function slugShortName(slug: string): string {
+  const words = slug.split('-').filter(Boolean)
+  const meaningful = words.filter((word) => !SLUG_STOPWORDS.has(word))
+  return (meaningful.length > 0 ? meaningful : words).slice(-2).join('-')
+}
+
+// Code shape: '<prefix>-<short slug>-<key>-<suffix>' (e.g. 'acme-rogue-agent-moderator-a1b2c3').
+// Participant drops <key> and <suffix> when a prefix is configured — the prefix is itself the
+// secret keeping it unguessable, and that's the one link meant to be freely shared. Without a
+// prefix, participant falls back to the suffixed form too, so it's never a bare guessable slug.
+// The suffix is derived from the url, so a changed url (e.g. a rotated passcode) naturally gets a
+// new code instead of reusing a stale one; a renamed conversation changes the slug for the same
+// reason, so a previously-shortened link is only reused when the url and slug both still match.
 async function shortenLinks(
   conversationSlug: string,
   links: Record<string, EventLink>,
   previousLinks: Record<string, EventLink> | undefined
 ): Promise<Record<string, EventLink>> {
+  const prefix = config.brkMnUrlShortener.codePrefix
+  const shortSlug = slugShortName(conversationSlug)
+  const shortName = prefix ? `${prefix}-${shortSlug}` : shortSlug
+
   const entries = await Promise.all(
     Object.entries(links).map(async ([key, link]) => {
       const suffix = linkSecuritySuffix(link.url)
-      const shortened = key === 'participant' ? `${conversationSlug}-${suffix}` : `${conversationSlug}-${key}-${suffix}`
+      let shortened: string
+      if (key === 'participant') {
+        shortened = prefix ? shortName : `${shortName}-${suffix}`
+      } else {
+        shortened = `${shortName}-${key}-${suffix}`
+      }
       const previous = previousLinks?.[key]
       if (previous?.url === link.url && previous.shortUrl?.split('/').pop() === shortened) {
         return [key, { ...link, shortUrl: previous.shortUrl }] as const

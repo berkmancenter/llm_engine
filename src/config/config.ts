@@ -151,6 +151,11 @@ const envVarsSchema = Joi.object()
           'sends the bearer token to this URL.'
       ),
     BRKMN_URL_SHORTENER_API_TOKEN: Joi.string().description('Bearer token for the brk.mn link-shortening API'),
+    BRKMN_URL_SHORTENER_CODE_PREFIX: Joi.string().description(
+      'A short, secret prefix stamped on every short-link code before the slug. Unset: ' +
+        'falls back to the full slug plus a security suffix on every link, participant included (see ' +
+        'shortenLinks in conversation.service/index.ts) — the safe behavior, just less readable.'
+    ),
     INVITE_PATH: Joi.string()
       .default('/invite')
       .description(
@@ -407,7 +412,8 @@ const config = {
   nextspaceUrl: envVars.NEXTSPACE_URL,
   brkMnUrlShortener: {
     apiUrl: envVars.BRKMN_URL_SHORTENER_API_URL,
-    apiToken: envVars.BRKMN_URL_SHORTENER_API_TOKEN
+    apiToken: envVars.BRKMN_URL_SHORTENER_API_TOKEN,
+    codePrefix: envVars.BRKMN_URL_SHORTENER_CODE_PREFIX
   },
   /* Path appended to adminAppHost. */
   invitePath: envVars.INVITE_PATH,

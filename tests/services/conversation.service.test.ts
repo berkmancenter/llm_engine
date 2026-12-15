@@ -1191,6 +1191,61 @@ describe('Conversation service methods', () => {
         expect(conversation.eventLinks).toEqual({ nextspace: links })
         expect(conversation.eventLinks!.nextspace!.participant.shortUrl).toBeUndefined()
       })
+
+      describe('with a code prefix configured', () => {
+        const originalCodePrefix = config.brkMnUrlShortener.codePrefix
+
+        beforeEach(() => {
+          config.brkMnUrlShortener.codePrefix = 'xyz'
+        })
+
+        afterEach(() => {
+          config.brkMnUrlShortener.codePrefix = originalCodePrefix
+        })
+
+        test('uses <prefix>-<last two slug words> for participant (no suffix), and adds <key>-<suffix> for the rest', async () => {
+          const links = {
+            participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' },
+            moderator: { url: 'https://nextspace.example.com/moderator/?x', label: 'Moderator link' },
+            presentation: { url: 'https://nextspace.example.com/present/?x', label: 'Presentation link' }
+          }
+          jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+          const shortenSpy = jest
+            .spyOn(brkMnUrlShortener, 'createShortLink')
+            .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
+
+          const conversation = await conversationService.createConversation(
+            { ...baseParams(), name: 'Thinking Like A Rogue Agent', platforms: ['nextspace'] },
+            registeredUser
+          )
+
+          const moderatorCode = `xyz-rogue-agent-moderator-${linkSuffix(links.moderator.url)}`
+          const presentationCode = `xyz-rogue-agent-presentation-${linkSuffix(links.presentation.url)}`
+          expect(conversation.eventLinks!.nextspace!.participant.shortUrl).toBe('https://brk.mn/xyz-rogue-agent')
+          expect(conversation.eventLinks!.nextspace!.moderator.shortUrl).toBe(`https://brk.mn/${moderatorCode}`)
+          expect(conversation.eventLinks!.nextspace!.presentation.shortUrl).toBe(`https://brk.mn/${presentationCode}`)
+          expect(shortenSpy).toHaveBeenCalledWith(links.participant.url, 'xyz-rogue-agent')
+          expect(shortenSpy).toHaveBeenCalledWith(links.moderator.url, moderatorCode)
+          expect(shortenSpy).toHaveBeenCalledWith(links.presentation.url, presentationCode)
+        })
+
+        test('skips a trailing stopword so it never wins one of the two slug-name slots', async () => {
+          const links = { participant: { url: 'https://nextspace.example.com/assistant/?x', label: 'Participant link' } }
+          jest.spyOn(nextspace, 'buildEventLinks').mockReturnValue(links)
+          jest
+            .spyOn(brkMnUrlShortener, 'createShortLink')
+            .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
+
+          // slug: 'the-great-debate-of-2024' — the literal last two words would be 'of-2024';
+          // 'of' is a stopword, so the meaningful last two are 'debate-2024' instead.
+          const conversation = await conversationService.createConversation(
+            { ...baseParams(), name: 'The Great Debate of 2024', platforms: ['nextspace'] },
+            registeredUser
+          )
+
+          expect(conversation.eventLinks!.nextspace!.participant.shortUrl).toBe('https://brk.mn/xyz-debate-2024')
+        })
+      })
     })
   })
 
@@ -2078,7 +2133,8 @@ describe('Conversation service methods', () => {
             registeredUser
           )
 
-          const participantCode = `totally-new-name-${linkSuffix(links.participant.url)}`
+          // slug: 'totally-new-name' -> last two words -> 'new-name'
+          const participantCode = `new-name-${linkSuffix(links.participant.url)}`
           expect(renamed!.eventLinks!.nextspace!.participant.shortUrl).toBe(`https://brk.mn/${participantCode}`)
         })
       })
