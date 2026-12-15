@@ -248,7 +248,20 @@ async function enrichResourceIfUrlChanged(
   resource: Resource,
   existing?: Resource
 ): Promise<Resource> {
-  if (!resource.url) return resource
+  if (!resource.url) {
+    /* Dropping a url (with no PDF taking its place) has to also drop whatever was cached from the
+       old one — otherwise updateResources' "nothing changed, carry the old fileName forward"
+       reconciliation (keyed on this function returning the exact same object back) would keep
+       treating the stale cache as current: the orphan-file cleanup would never fire (the name is
+       still referenced) and the next Chroma rebuild would keep re-embedding content for a url the
+       organizer explicitly removed. Returning a distinct object here (instead of the bare
+       `resource` reference) is what makes updateResources treat this as a real change instead of
+       a no-op to carry forward. A PDF's fileName is left alone — it's independent of `url`. */
+    if (existing?.fileName && !existing.fileName.endsWith('.pdf')) {
+      return { ...resource, fileName: undefined }
+    }
+    return resource
+  }
   if (existing?.fileName?.endsWith('.pdf')) return resource
   if (existing && existing.url === resource.url) return resource
 

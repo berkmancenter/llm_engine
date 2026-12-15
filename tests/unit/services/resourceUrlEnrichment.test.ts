@@ -228,6 +228,47 @@ describe('resourceService.enrichResourceIfUrlChanged (via updateResources gating
     expect(mockFetchUrlSafely).not.toHaveBeenCalled()
     expect(reconciled[0].fileName).toBe(`${existingId}.pdf`)
   })
+
+  it('detaches stale cached content — and deletes the cache file — when the url is cleared', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({
+      _id: existingId,
+      title: 'Had A URL',
+      url: 'https://example.com/old',
+      fileName: `${existingId}.url.txt`
+    })
+    const dir = path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${existingId}.url.txt`), 'stale cached text')
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Had A URL', url: '' }), id: existingId.toString() }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].fileName).toBeUndefined()
+    expect(fs.existsSync(path.join(dir, `${existingId}.url.txt`))).toBe(false)
+  })
+
+  it('leaves an uploaded PDF’s fileName alone when the url field is cleared (independent of url edits)', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({
+      _id: existingId,
+      title: 'Has PDF And Had A URL',
+      url: 'https://example.com/old',
+      fileName: `${existingId}.pdf`
+    })
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Has PDF And Had A URL', url: '' }), id: existingId.toString() }]
+    )
+
+    expect(reconciled[0].fileName).toBe(`${existingId}.pdf`)
+  })
 })
 
 describe('backfillPdfMetadata', () => {
