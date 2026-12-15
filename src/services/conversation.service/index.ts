@@ -373,6 +373,13 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     conversation.markModified('eventLinks') // Mongoose won't detect changes inside a Mixed field without this
     await conversation.save()
   }
+
+  const createdTopicId = conversation.topic?._id?.toString() ?? conversation.topic?.toString()
+  await agentDispatcher.dispatch(
+    { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: createdTopicId },
+    { type: 'conversation', id: conversation._id.toString(), topicId: createdTopicId }
+  )
+
   return conversation
 }
 

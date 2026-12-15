@@ -2302,12 +2302,19 @@ export interface ConversationWindowCountdownEvent {
   remainingMs: number
 }
 
+export interface ConversationCreatedEvent {
+  type: 'conversationCreated'
+  conversationId: string
+  topicId?: string
+}
+
 export type ConversationEvent =
   | ConversationStoppedEvent
   | ConversationStartedEvent
   | ParticipantJoinedEvent
   | ConversationWindowOpenedEvent
   | ConversationWindowCountdownEvent
+  | ConversationCreatedEvent
 
 export interface IAgent {
   _id?: mongoose.Types.ObjectId

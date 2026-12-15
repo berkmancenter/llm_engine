@@ -12,6 +12,7 @@ import vibesAnalyst from './vibesAnalyst/index.js'
 import numberCruncher from './numberCruncher/agent.js'
 import scorekeeper from './scorekeeper/agent.js'
 import conceptCartographer from './conceptCartographer/index.js'
+import admin from './admin/agent.js'
 
 // Development agents
 import civilityPerMessage from './development/civilityPerMessage.js'
@@ -55,7 +56,8 @@ const agentTypes = {
   vibesAnalyst,
   numberCruncher,
   scorekeeper,
-  conceptCartographer
+  conceptCartographer,
+  admin
 }
 
 for (const [key, agentType] of Object.entries(agentTypes)) {
