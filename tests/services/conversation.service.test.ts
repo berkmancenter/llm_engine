@@ -1295,6 +1295,80 @@ describe('Conversation service methods', () => {
     })
   })
 
+  describe('createConversation() conversationCreated dispatch', () => {
+    beforeEach(async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+      resetConversationTypes()
+    })
+
+    test('dispatches conversationCreated for an ordinary event', async () => {
+      const dispatchSpy = jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined)
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Ordinary Event', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      expect(dispatchSpy).toHaveBeenCalledWith(
+        { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: topicOne._id.toString() },
+        { type: 'conversation', id: conversation._id.toString(), topicId: topicOne._id.toString() }
+      )
+    })
+
+    /* Creating one of the ops bots' own conversations (numberCruncher, admin, ...) must not
+       announce itself to the very channel it's being provisioned for. */
+    test('does NOT dispatch conversationCreated for an admin-channel conversation type', async () => {
+      const adminChannelType = {
+        name: 'fakeAdminChannelType',
+        label: 'Fake Admin Channel Type',
+        description: 'A minimal admin-channel type for this test',
+        adminChannel: true,
+        platforms: [],
+        properties: []
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setConversationTypes({ ...getAllConversationTypes(), fakeAdminChannelType: adminChannelType } as any)
+      const dispatchSpy = jest.spyOn(agentDispatcher, 'dispatch').mockResolvedValue(undefined)
+
+      await conversationService.createConversation(
+        { name: 'Ops Bot Channel', conversationType: 'fakeAdminChannelType', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      // Not a blanket "dispatch was never called" — an instant-start conversation (no
+      // scheduledTime) also dispatches conversationStarted from the same createConversation call,
+      // which is unrelated and must still fire.
+      expect(dispatchSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'conversationCreated' }),
+        expect.anything()
+      )
+    })
+
+    test('does not fail the request when the dispatch call itself rejects', async () => {
+      // Only conversationCreated rejects — an instant-start conversation also dispatches
+      // conversationStarted from the same createConversation call, and that unrelated call must
+      // keep succeeding so this test isolates the one guard it's actually checking.
+      jest.spyOn(agentDispatcher, 'dispatch').mockImplementation(async (event) => {
+        if (event.type === 'conversationCreated') throw new Error('transient Mongo blip')
+      })
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Resilient Event', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      // The conversation itself still exists — a notification-dispatch failure after it was
+      // already created and saved must not surface as a failure of the create request.
+      expect(conversation.name).toBe('Resilient Event')
+      expect(await Conversation.findById(conversation._id)).not.toBeNull()
+    })
+  })
+
   describe('createConversation() autoStop', () => {
     beforeEach(async () => {
       await insertUsers([registeredUser])
