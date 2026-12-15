@@ -1348,6 +1348,25 @@ describe('Conversation service methods', () => {
         expect.anything()
       )
     })
+
+    test('does not fail the request when the dispatch call itself rejects', async () => {
+      // Only conversationCreated rejects — an instant-start conversation also dispatches
+      // conversationStarted from the same createConversation call, and that unrelated call must
+      // keep succeeding so this test isolates the one guard it's actually checking.
+      jest.spyOn(agentDispatcher, 'dispatch').mockImplementation(async (event) => {
+        if (event.type === 'conversationCreated') throw new Error('transient Mongo blip')
+      })
+
+      const conversation = await conversationService.createConversation(
+        { name: 'Resilient Event', topicId: topicOne._id.toString() },
+        registeredUser
+      )
+
+      // The conversation itself still exists — a notification-dispatch failure after it was
+      // already created and saved must not surface as a failure of the create request.
+      expect(conversation.name).toBe('Resilient Event')
+      expect(await Conversation.findById(conversation._id)).not.toBeNull()
+    })
   })
 
   describe('createConversation() autoStop', () => {

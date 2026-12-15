@@ -381,10 +381,17 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
      conversations count" elsewhere (see numberCruncher.ts's nightlySnapshot comment). */
   if (!conversation.conversationType || !getAdminChannelTypeNames().includes(conversation.conversationType)) {
     const createdTopicId = conversation.topic?._id?.toString() ?? conversation.topic?.toString()
-    await agentDispatcher.dispatch(
-      { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: createdTopicId },
-      { type: 'conversation', id: conversation._id.toString(), topicId: createdTopicId }
-    )
+    try {
+      await agentDispatcher.dispatch(
+        { type: 'conversationCreated', conversationId: conversation._id.toString(), topicId: createdTopicId },
+        { type: 'conversation', id: conversation._id.toString(), topicId: createdTopicId }
+      )
+    } catch (err) {
+      // The conversation itself is already created and saved by this point — a notification
+      // failure (e.g. a transient DB hiccup inside agentDispatcher's own Agent.find) must not
+      // fail the whole request over a side effect that already missed its moment anyway.
+      logger.error(`Failed to dispatch conversationCreated for ${conversation._id}`, err)
+    }
   }
 
   return conversation
