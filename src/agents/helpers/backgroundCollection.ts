@@ -59,7 +59,7 @@ async function loadUrlContentIntoChroma(conversationId: string, resource: Resour
   const citation = buildFullCitation(resource)
   const metadataFn = (doc) => ({
     ...doc,
-    metadata: { url: resource.fileName, citation, shortCitation: resource.title }
+    metadata: { url: resource.url, citation, shortCitation: resource.title }
   })
   await rag.addTextsToVectorStore(conversationCollectionName(conversationId), [text], { metadataFn })
   logger.info(
