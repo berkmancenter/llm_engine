@@ -64,6 +64,9 @@ describe('Resource routes', () => {
     await insertUsers([userOne, userTwo, participant])
     await insertTopics([publicTopic, privateTopic])
 
+    // title/authors/year/description are all filled in deliberately: savePdf's new metadata
+    // backfill only skips its LLM call when every one of these is already present, and these
+    // PDF-upload tests don't otherwise mock that call out.
     conversation = new Conversation({
       name: 'Resource Test Conversation',
       owner: userOne._id,
@@ -75,6 +78,7 @@ describe('Resource routes', () => {
           title: 'Test Paper',
           authors: ['Author One'],
           year: '2024',
+          description: 'A test paper used across the PDF-upload route tests.',
           participantVisible: true
         }
       ]
@@ -144,7 +148,17 @@ describe('Resource routes', () => {
         name: 'Referenced Resource Conversation',
         owner: userOne._id,
         topic: publicTopic._id,
-        resources: [{ source: 'speaker', category: 'referenced', title: 'Referenced Paper', participantVisible: true }]
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            title: 'Referenced Paper',
+            authors: ['Author One'],
+            year: '2024',
+            description: 'A referenced paper used to check the summarize-job gate.',
+            participantVisible: true
+          }
+        ]
       })
       await referencedConversation.save()
       const referencedResourceId = referencedConversation.resources[0]._id!.toString()
@@ -243,7 +257,17 @@ describe('Resource routes', () => {
         name: 'UserTwo Conversation',
         owner: userTwo._id,
         topic: publicTopic._id,
-        resources: [{ source: 'speaker', category: 'required', title: 'UserTwo Paper', participantVisible: true }]
+        resources: [
+          {
+            source: 'speaker',
+            category: 'required',
+            title: 'UserTwo Paper',
+            authors: ['Author Two'],
+            year: '2024',
+            description: "UserTwo's own paper used to check cross-owner admin upload.",
+            participantVisible: true
+          }
+        ]
       })
       await userTwoConversation.save()
       const userTwoResourceId = userTwoConversation.resources[0]._id!.toString()

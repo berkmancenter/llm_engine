@@ -279,7 +279,18 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     ? Object.fromEntries(Object.entries(conversationBody.source ?? {}).filter(([key]) => ALLOWED_SOURCE_KEYS.includes(key)))
     : {}
 
+  /* Generated up front (rather than left to Mongoose's own auto-assignment on construction) so
+     enrichUrlResource has a real conversationId to cache a fetched page's text under before the
+     conversation is ever saved — every resource here is "new," so every url-bearing one is a
+     candidate for enrichment. */
+  const conversationId = new mongoose.Types.ObjectId()
+  const enrichedResources =
+    conversationBody.resources !== undefined
+      ? await resourceService.updateResources(conversationId.toString(), [], conversationBody.resources)
+      : undefined
+
   const conversation = new Conversation({
+    _id: conversationId,
     name: conversationBody.name,
     owner: user,
     ...(topic && { topic }),
@@ -300,7 +311,7 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
     ...(conversationBody.behaviorPolicy !== undefined && { behaviorPolicy: conversationBody.behaviorPolicy }),
     ...(conversationBody.autoStop !== undefined && { autoStop: conversationBody.autoStop }),
     ...(conversationBody.preEventMinutes !== undefined && { preEventMinutes: conversationBody.preEventMinutes }),
-    ...(conversationBody.resources !== undefined && { resources: conversationBody.resources }),
+    ...(enrichedResources !== undefined && { resources: enrichedResources }),
     ...(conversationBody.announcements !== undefined && { announcements: conversationBody.announcements }),
     agents: [],
     transcript: {
@@ -729,7 +740,7 @@ const updateConversation = async (conversationBody, user) => {
   if (incomingResources !== undefined) {
     const reconciled = await resourceService.updateResources(
       conversationDoc!._id!.toString(),
-      oldResources,
+      oldResources!,
       incomingResources
     )
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

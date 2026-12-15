@@ -5,7 +5,7 @@ import messageService, { agentResponseToMessageData } from '../../services/messa
 import resourceService from '../../services/resource.service.js'
 import schedule from '../schedule.js'
 import { isMessageHiddenFromModel } from '../../utils/messageVisibility.js'
-import { AgentMessageActions, AgentResponseZodSchema } from '../../types/index.types.js'
+import { AgentMessageActions, AgentResponseZodSchema, Resource } from '../../types/index.types.js'
 
 /* Proactive periodic agents have no natural per-tick trigger id to claim (agenda reuses one
    job document for every recurrence of an `every()` job, and each tick is a legitimate new
@@ -58,7 +58,7 @@ const agentResponse = async (job) => {
     const responses = await agent.respond(message)
     for (const response of responses) {
       if (response.messageType === 'resources') {
-        await resourceService.addResources(response.message, agent.conversation._id!.toString())
+        await resourceService.addResources(response.message as Resource[], agent.conversation._id!.toString())
       } else {
         await handleAgentResponse(response, agent)
       }
@@ -110,7 +110,7 @@ const periodicAgent = async (job) => {
     const responses = await agent.respond()
     for (const response of responses) {
       if (response.messageType === 'resources') {
-        await resourceService.addResources(response.message, agent.conversation._id!.toString())
+        await resourceService.addResources(response.message as Resource[], agent.conversation._id!.toString())
       } else {
         await handleAgentResponse(response, agent)
       }

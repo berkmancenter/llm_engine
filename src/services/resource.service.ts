@@ -13,6 +13,9 @@ import Conversation from '../models/conversation.model.js'
 import schedule from '../jobs/schedule.js'
 import websocketGateway from '../websockets/websocketGateway.js'
 import ApiError from '../utils/ApiError.js'
+import fetchUrlSafely from '../utils/fetchUrlSafely.js'
+import htmlToPlainText from '../utils/htmlToPlainText.js'
+import { Resource } from '../types/index.types.js'
 
 const resourceSummarySchema = z.object({
   mainThesis: z.array(z.string()).describe('The central argument or purpose of the resource as 1–2 bullet points.'),
@@ -99,6 +102,159 @@ const summarizePdf = async (conversationId: string, resourceId: string, filePath
   logger.info(`resource.service: generated summary for resource ${resourceId}`)
 }
 
+const resourceMetadataSchema = z.object({
+  title: z.string().optional().describe('A concise, descriptive title for this resource.'),
+  authors: z.array(z.string()).optional().describe('Author names, if identifiable from the text.'),
+  year: z.string().optional().describe('Publication or posting year, if identifiable from the text.'),
+  description: z
+    .string()
+    .optional()
+    .describe('A one-sentence description of what this resource is and why it might be relevant.'),
+  summary: z.string().optional().describe('A short, plain-English summary of the content, 2-4 sentences.')
+})
+
+const RESOURCE_TEXT_MAX_CHARS_FOR_METADATA = 100_000
+const MIN_EXTRACTED_TEXT_CHARS = 300
+
+const RESOURCE_METADATA_SYSTEM_PROMPT =
+  'You extract bibliographic metadata and a short summary from the text below for a reading list. ' +
+  'Only use information actually present in the text; never invent an author, year, or title. ' +
+  'Omit a field entirely if it cannot be determined from the text.'
+
+/**
+ * One shared LLM call, usable against extracted text from any source (a fetched web page, an
+ * uploaded PDF, ...) — metadata extraction isn't specific to how the text was obtained. Each
+ * caller decides which of the returned fields it actually applies (e.g. a PDF upload never
+ * applies `summary`; that field has its own dedicated, required-reading-only pipeline — see
+ * summarizePdf). Never throws: resolves `undefined` on any failure.
+ */
+export async function extractResourceMetadata(text: string): Promise<z.infer<typeof resourceMetadataSchema> | undefined> {
+  try {
+    const llm = await getModelChat(coreLLMPlatform, coreLLMModel)
+    return (await getChatPromptResponse(
+      llm,
+      RESOURCE_METADATA_SYSTEM_PROMPT,
+      '{content}',
+      { content: text.slice(0, RESOURCE_TEXT_MAX_CHARS_FOR_METADATA) },
+      undefined,
+      resourceMetadataSchema
+    )) as z.infer<typeof resourceMetadataSchema>
+  } catch (err) {
+    logger.warn(`resource.service: metadata extraction failed: ${err}`)
+    return undefined
+  }
+}
+
+function deriveFallbackTitle(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.hostname}${parsed.pathname !== '/' ? parsed.pathname : ''}`
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Fetches a URL-only resource's page, caches its extracted text (reusing `fileName`, the same
+ * field an uploaded PDF uses — see hasPdf.plugin.ts), and fills in whatever metadata fields the
+ * client didn't already supply. Never throws and never fails the containing save: any fetch,
+ * extraction, or LLM failure just falls back to a derived title with no cache file.
+ */
+export async function enrichUrlResource(conversationId: string, resource: Resource): Promise<Resource> {
+  const resourceId = resource._id ?? new mongoose.Types.ObjectId()
+  const base = { ...resource, _id: resourceId }
+
+  const html = await fetchUrlSafely(resource.url!)
+  if (!html) return { ...base, title: base.title || deriveFallbackTitle(resource.url!) }
+
+  const text = htmlToPlainText(html)
+  if (text.length < MIN_EXTRACTED_TEXT_CHARS) {
+    logger.info(`resource.service: extracted text for ${resource.url} is below the minimum-content threshold, skipping`)
+    return { ...base, title: base.title || deriveFallbackTitle(resource.url!) }
+  }
+
+  const dir = path.join(BACKGROUND_DOCS_BASE, conversationId)
+  fs.mkdirSync(dir, { recursive: true })
+  const fileName = `${resourceId.toString()}.url.txt`
+  fs.writeFileSync(path.join(dir, fileName), text)
+
+  const metadata = await extractResourceMetadata(text)
+
+  return {
+    ...base,
+    fileName,
+    title: base.title || metadata?.title || deriveFallbackTitle(resource.url!),
+    authors: base.authors?.length ? base.authors : metadata?.authors,
+    year: base.year || metadata?.year,
+    description: base.description || metadata?.description,
+    summary: base.summary || metadata?.summary
+  }
+}
+
+/**
+ * Fills whatever of title/authors/year/description an uploaded PDF's own resource entry is
+ * missing, by extracting the same text the Chroma embedding step already parses out of the PDF.
+ * Deliberately never touches `summary` — that field has its own dedicated pipeline
+ * (summarizePdf, required-category readings only) and this would otherwise race it: this runs
+ * synchronously inline on upload, summarizePdf is scheduled as a separate async job, and
+ * summarizePdf's own idempotency guard treats a non-empty `summary` as "already done" and skips
+ * — so if this filled `summary` first, the real cognitive-support summary would never run.
+ * Never throws; skips the LLM call entirely (and the PDF parse) when nothing is actually missing.
+ */
+export async function backfillPdfMetadata(
+  conversationId: string,
+  resourceId: string,
+  filePath: string,
+  resource: Resource
+): Promise<void> {
+  if (resource.title && resource.authors?.length && resource.year && resource.description) return
+
+  let text: string
+  try {
+    const loader = new PDFLoader(filePath)
+    const docs = await loader.load()
+    text = docs.map((d) => d.pageContent).join('\n')
+  } catch (err) {
+    logger.warn(`resource.service: failed to extract PDF text for metadata backfill on resource ${resourceId}: ${err}`)
+    return
+  }
+
+  const metadata = await extractResourceMetadata(text)
+  if (!metadata) return
+
+  const fields: Record<string, unknown> = {}
+  if (!resource.title && metadata.title) fields.title = metadata.title
+  if (!resource.authors?.length && metadata.authors?.length) fields.authors = metadata.authors
+  if (!resource.year && metadata.year) fields.year = metadata.year
+  if (!resource.description && metadata.description) fields.description = metadata.description
+  if (Object.keys(fields).length === 0) return
+
+  await Conversation.updateOne(
+    { _id: conversationId, 'resources._id': new mongoose.Types.ObjectId(resourceId) },
+    { $set: Object.fromEntries(Object.entries(fields).map(([key, value]) => [`resources.$.${key}`, value])) }
+  ).exec()
+  logger.info(`resource.service: backfilled metadata for resource ${resourceId}: ${Object.keys(fields).join(', ')}`)
+}
+
+/**
+ * Enriches `resource` via enrichUrlResource when it's new or its `url` changed from `existing`
+ * (the matched prior version, if any) — gates the expensive fetch+LLM work so it only runs once
+ * per actual change, not on every unrelated save. Never overwrites a resource that already has
+ * an uploaded PDF (fileName ending in `.pdf`): PDF upload is a deliberate separate action, and a
+ * mere `url` text edit shouldn't silently replace it.
+ */
+async function enrichResourceIfUrlChanged(
+  conversationId: string,
+  resource: Resource,
+  existing?: Resource
+): Promise<Resource> {
+  if (!resource.url) return resource
+  if (existing?.fileName?.endsWith('.pdf')) return resource
+  if (existing && existing.url === resource.url) return resource
+
+  return enrichUrlResource(conversationId, existing?._id ? { ...resource, _id: existing._id } : resource)
+}
+
 // The route this serves (POST /resources/:conversationId/:resourceId/pdf) already requires the
 // updateConversation right, which only the admin role holds — see config/roles.ts. So any caller
 // reaching here is already an admin; admins may upload to a conversation/topic regardless of who
@@ -118,6 +274,20 @@ const savePdf = async (conversationId: string, resourceId: string, fileBuffer: B
 
   const dir = path.join(BACKGROUND_DOCS_BASE, conversationId)
   fs.mkdirSync(dir, { recursive: true })
+
+  const resource = conv.resources.find((r) => r._id!.toString() === resourceId)
+  // A resource can arrive here already carrying a cached-URL fileName (<id>.url.txt) set by
+  // enrichUrlResource, if a client enriches a resource by URL and later uploads a PDF for the
+  // same resource. fileName can only hold one value, so the upload below overwrites it — this
+  // just cleans up the now-orphaned cache file, which would otherwise never be referenced again.
+  if (resource?.fileName && !resource.fileName.endsWith('.pdf')) {
+    const orphanPath = path.join(dir, resource.fileName)
+    if (fs.existsSync(orphanPath)) {
+      fs.unlinkSync(orphanPath)
+      logger.info(`resource.service: deleted orphaned cached URL content ${orphanPath}`)
+    }
+  }
+
   const fileName = `${resourceId}.pdf`
   const filePath = path.join(dir, fileName)
   fs.writeFileSync(filePath, fileBuffer)
@@ -128,12 +298,17 @@ const savePdf = async (conversationId: string, resourceId: string, fileBuffer: B
     { $set: { 'resources.$.fileName': fileName } }
   ).exec()
 
-  const resource = conv.resources.find((r) => r._id!.toString() === resourceId)
   if (resource) {
     try {
       await backgroundCollection.loadPdfIntoChroma(conversationId, { ...resource, fileName })
     } catch (err) {
       logger.warn(`resource.service: failed to load PDF into Chroma for resource ${resourceId}: ${err}`)
+    }
+
+    try {
+      await backfillPdfMetadata(conversationId, resourceId, filePath, resource)
+    } catch (err) {
+      logger.warn(`resource.service: PDF metadata backfill failed for resource ${resourceId}: ${err}`)
     }
 
     if (resource.category === 'required') {
@@ -144,14 +319,25 @@ const savePdf = async (conversationId: string, resourceId: string, fileBuffer: B
   return fileName
 }
 
-// Matches incoming resources to existing ones by id, carrying over fileName.
-// Strips id (client-side correlation field), deletes orphaned PDF files, and rebuilds the Chroma collection.
-const updateResources = async (conversationId: string, oldResources, incomingResources) => {
-  const reconciled = incomingResources.map(({ id, ...r }) => {
-    if (!id) return r
-    const existing = oldResources.find((old) => old._id!.toString() === id)
-    return existing?.fileName ? { ...r, fileName: existing.fileName } : r
-  })
+// Matches incoming resources to existing ones by id, carrying over fileName, and enriching any
+// resource that's new or whose url changed (see enrichResourceIfUrlChanged). Also the sole entry
+// point createConversation uses to enrich a brand-new conversation's resources (called with an
+// empty oldResources array, which makes every resource take the "new" path below).
+// Strips id (client-side correlation field), deletes orphaned PDF/cached-URL files, and rebuilds
+// the Chroma collection.
+const updateResources = async (
+  conversationId: string,
+  oldResources: Resource[],
+  incomingResources: (Resource & { id?: string })[]
+) => {
+  const reconciled = await Promise.all(
+    incomingResources.map(async ({ id, ...r }) => {
+      const existing = id ? oldResources.find((old) => old._id!.toString() === id) : undefined
+      const enriched = await enrichResourceIfUrlChanged(conversationId, r, existing)
+      if (enriched !== r) return enriched
+      return existing?.fileName ? { ...enriched, fileName: existing.fileName } : enriched
+    })
+  )
 
   for (const old of oldResources) {
     if (!old.fileName) continue
@@ -160,7 +346,7 @@ const updateResources = async (conversationId: string, oldResources, incomingRes
       const filePath = path.join(BACKGROUND_DOCS_BASE, conversationId, old.fileName)
       if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath)
-        logger.info(`resource.service: deleted orphaned PDF ${filePath}`)
+        logger.info(`resource.service: deleted orphaned file ${filePath}`)
       }
     }
   }
@@ -174,7 +360,11 @@ const updateResources = async (conversationId: string, oldResources, incomingRes
   return reconciled
 }
 
-const addResources = async (newResources, conversationId) => {
+// Used by the librarian agent to add AI-suggested resources for display — these are proposals
+// the user hasn't acted on yet, not something to fetch or embed into RAG. Deliberately no
+// enrichment here: a suggestion the user actually keeps goes through updateResources like any
+// other resource edit, which enriches it then, on the url that's actually been confirmed.
+const addResources = async (newResources: Resource[], conversationId: string) => {
   const conv = await Conversation.findByIdAndUpdate(
     conversationId,
     { $push: { resources: { $each: newResources } } },
