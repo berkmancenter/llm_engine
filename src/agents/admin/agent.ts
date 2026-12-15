@@ -6,6 +6,13 @@ import missingRequirements from '../../services/eventSetup/missingRequirements.j
 import emailService from '../../services/email.service.js'
 import type { ConversationEvent, IAgent } from '../../types/index.types.js'
 
+// A literal ']' (or an unmatched '[') inside markdown link text closes the link early and
+// corrupts everything after it — escape both so untrusted text (a conversation name, an event
+// link's label) can't break the syntax it's being interpolated into.
+function escapeLinkText(text: string): string {
+  return text.replace(/[[\]]/g, '\\$&')
+}
+
 async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
   /* Projected, not the whole document: the post('findOne') hook in conversation.model.ts calls
      doc.populate('agents') when enableAgents is true, which crashes on a lean result (no
@@ -36,12 +43,16 @@ async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
   // interactivity, and no renderData is ever read by anything but the card it would have built.
   const headerEmoji = conversation.draft ? ':memo:' : ':white_check_mark:'
   const lines = [
-    `${headerEmoji} **[${conversation.name}](${adminUrl})** was just created${conversation.draft ? ' (draft)' : ''}.`,
+    `${headerEmoji} **[${escapeLinkText(conversation.name)}](${adminUrl})** was just created${
+      conversation.draft ? ' (draft)' : ''
+    }.`,
     missing.length > 0 && `Missing before this can run: ${missing.join(', ')}.`,
     resourceCount === 0 && `No background resources uploaded yet — [edit the event](${adminUrl}) to add any you want used.`,
     `organizer: ${organizer}`,
     links.length > 0 &&
-      links.map((link) => `- [${link.label}](${link.url})${link.description ? ` (${link.description})` : ''}`).join('\n')
+      links
+        .map((link) => `- [${escapeLinkText(link.label)}](${link.url})${link.description ? ` (${link.description})` : ''}`)
+        .join('\n')
   ].filter((line): line is string => Boolean(line))
 
   return [
@@ -71,7 +82,9 @@ async function handleConversationStopped(this: IAgent, evt: ConversationEvent) {
   return [
     {
       visible: true,
-      message: `:tada: **[${conversation.name}](${adminUrl})** just wrapped up:\n\n${conversation.postEventAnalysis.summary}`,
+      message: `:tada: **[${escapeLinkText(conversation.name)}](${adminUrl})** just wrapped up:\n\n${
+        conversation.postEventAnalysis.summary
+      }`,
       messageType: 'text' as const,
       channels: this.conversation.channels
     }

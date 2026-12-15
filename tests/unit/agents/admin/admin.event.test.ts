@@ -122,6 +122,33 @@ describe('admin onConversationEvent', () => {
     expect(responses[0].message).toContain('https://example.org/long/participant')
   })
 
+  it('escapes a ] in the conversation name so it cannot close the markdown link early', async () => {
+    mockCreatedConversation({ name: 'Q&A: What is [our] strategy]?' })
+
+    const responses = await admin.onConversationEvent.call(buildContext(), {
+      type: 'conversationCreated',
+      conversationId: 'c1'
+    })
+
+    // The escaped name, immediately followed by the link's closing "](url)" — proves the link
+    // syntax wasn't cut short at the first unescaped ']' in the name.
+    expect(responses[0].message).toContain('[Q&A: What is \\[our\\] strategy\\]?](')
+  })
+
+  it('escapes a ] in an event link label too', async () => {
+    mockCreatedConversation({
+      topic: 'topic-1',
+      eventLinks: { zoom: { moderator: { label: 'Moderator [internal]', url: 'https://example.org/mod' } } }
+    })
+
+    const responses = await admin.onConversationEvent.call(buildContext(), {
+      type: 'conversationCreated',
+      conversationId: 'c1'
+    })
+
+    expect(responses[0].message).toContain('[Moderator \\[internal\\]](https://example.org/mod)')
+  })
+
   it('returns nothing when the conversation no longer exists', async () => {
     jest.spyOn(Conversation, 'findById').mockReturnValue({
       select: jest.fn().mockReturnValue({
@@ -186,6 +213,17 @@ describe('admin onConversationEvent — conversationStopped', () => {
     expect(responses[0].message).toContain('The Future of Work')
     expect(responses[0].message).toContain('A lively discussion about remote work policy.')
     expect(responses[0].message).toContain('/admin/eventAssistant/view/c1')
+  })
+
+  it('escapes a ] in the conversation name so it cannot close the markdown link early', async () => {
+    mockStoppedConversation({ name: 'Q&A: What is [our] strategy]?' })
+
+    const responses = await admin.onConversationEvent.call(buildContext(), {
+      type: 'conversationStopped',
+      conversationId: 'c1'
+    })
+
+    expect(responses[0].message).toContain('[Q&A: What is \\[our\\] strategy\\]?](')
   })
 
   it('posts nothing when the conversation has no post-event summary yet', async () => {
