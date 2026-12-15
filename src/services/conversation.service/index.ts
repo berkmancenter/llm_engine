@@ -323,7 +323,25 @@ const createConversation = async (conversationBody, user, { allowDraft = false }
   })
   conversation.draft = isConversationDraft(conversation)
   // need to save to get id
-  await conversation.save()
+  try {
+    await conversation.save()
+  } catch (err) {
+    /* save() is all-or-nothing at the document level: if it throws, this conversation never ends
+       up persisted, which means none of its resources do either — but updateResources above
+       already wrote their cache files and rebuilt the Chroma collection for conversationId before
+       we ever got here. Nothing will ever reference that id again, so without this they're
+       orphaned permanently, not just transiently. */
+    if (enrichedResources !== undefined) {
+      try {
+        await resourceService.deleteResources(conversationId.toString())
+      } catch (cleanupErr) {
+        logger.warn(
+          `createConversation: failed to roll back resources for ${conversationId} after save failure: ${cleanupErr}`
+        )
+      }
+    }
+    throw err
+  }
 
   for (const agentType of conversationBody.agentTypes || []) {
     let agent
