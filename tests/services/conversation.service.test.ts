@@ -5,6 +5,7 @@ import setupIntTest from '../utils/setupIntTest.js'
 import { insertUsers, registeredUser } from '../fixtures/user.fixture.js'
 import { insertTopics, newPublicTopic, newPrivateTopic } from '../fixtures/topic.fixture.js'
 import conversationService from '../../src/services/conversation.service/index.js'
+import resourceService from '../../src/services/resource.service.js'
 import { Feature } from '../../src/types/index.types.js'
 import { isUnpackerEnabled } from '../../src/agents/helpers/unpackPassage.js'
 import { Agent, Adapter, Conversation, Topic, Channel, ConversationMembership } from '../../src/models/index.js'
@@ -1366,6 +1367,67 @@ describe('Conversation service methods', () => {
       // already created and saved must not surface as a failure of the create request.
       expect(conversation.name).toBe('Resilient Event')
       expect(await Conversation.findById(conversation._id)).not.toBeNull()
+    })
+  })
+
+  describe('createConversation() rolls back resources when save() fails', () => {
+    beforeEach(async () => {
+      await insertUsers([registeredUser])
+      await insertTopics([topicOne])
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    const resourceBody = [{ source: 'speaker', category: 'referenced', title: 'A Resource', participantVisible: true }]
+
+    test('rolls back resources when conversation.save() throws', async () => {
+      const deleteResourcesSpy = jest.spyOn(resourceService, 'deleteResources').mockResolvedValue(undefined)
+      jest.spyOn(Conversation.prototype, 'save').mockRejectedValueOnce(new Error('simulated save failure'))
+
+      await expect(
+        conversationService.createConversation(
+          { name: 'Will Fail To Save', topicId: topicOne._id.toString(), resources: resourceBody },
+          registeredUser
+        )
+      ).rejects.toThrow('simulated save failure')
+
+      expect(deleteResourcesSpy).toHaveBeenCalledWith(expect.any(String))
+    })
+
+    test('does not roll back anything when save() succeeds', async () => {
+      const deleteResourcesSpy = jest.spyOn(resourceService, 'deleteResources').mockResolvedValue(undefined)
+
+      await conversationService.createConversation(
+        { name: 'Will Save Fine', topicId: topicOne._id.toString(), resources: resourceBody },
+        registeredUser
+      )
+
+      expect(deleteResourcesSpy).not.toHaveBeenCalled()
+    })
+
+    test('does not attempt a rollback when there were no resources to begin with', async () => {
+      const deleteResourcesSpy = jest.spyOn(resourceService, 'deleteResources').mockResolvedValue(undefined)
+      jest.spyOn(Conversation.prototype, 'save').mockRejectedValueOnce(new Error('simulated save failure'))
+
+      await expect(
+        conversationService.createConversation({ name: 'No Resources', topicId: topicOne._id.toString() }, registeredUser)
+      ).rejects.toThrow('simulated save failure')
+
+      expect(deleteResourcesSpy).not.toHaveBeenCalled()
+    })
+
+    test('still throws the original error even if the rollback cleanup itself fails', async () => {
+      jest.spyOn(resourceService, 'deleteResources').mockRejectedValue(new Error('chroma unreachable'))
+      jest.spyOn(Conversation.prototype, 'save').mockRejectedValueOnce(new Error('simulated save failure'))
+
+      await expect(
+        conversationService.createConversation(
+          { name: 'Double Failure', topicId: topicOne._id.toString(), resources: resourceBody },
+          registeredUser
+        )
+      ).rejects.toThrow('simulated save failure')
     })
   })
 
