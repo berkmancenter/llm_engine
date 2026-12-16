@@ -41,7 +41,7 @@ afterAll(() => {
   config.brkMnUrlShortener.apiUrl = originalBrkMnApiUrl
 })
 const SHORT_LINK_GUIDANCE =
-  ' A `brkmn.example.org/...` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one.'
+  ' A `https://brkmn.example.org/...` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one. Keep the scheme (https://) in zoomLink, same as any other URL.'
 
 describe('planConversationFromInvite', () => {
   beforeEach(() => {

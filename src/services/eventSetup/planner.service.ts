@@ -36,7 +36,7 @@ import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
 function shortLinkGuidance(): string {
   const hostname = brkMnUrlShortener.hostname()
   return hostname
-    ? ` A \`${hostname}/...\` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one.`
+    ? ` A \`https://${hostname}/...\` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one. Keep the scheme (https://) in zoomLink, same as any other URL.`
     : ''
 }
 
