@@ -85,4 +85,71 @@ describe('brkMnUrlShortener', () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not json', { status: 200 }))
     expect(await brkMnUrlShortener.createShortLink('https://example.org/x', 'spring-report')).toBeNull()
   })
+
+  describe('isShortLink', () => {
+    test('true for a url on the shortener’s own host', () => {
+      expect(brkMnUrlShortener.isShortLink('https://brkmn.example.org/spring-report')).toBe(true)
+    })
+
+    test('false for a url on a different host', () => {
+      expect(brkMnUrlShortener.isShortLink('https://example.org/spring-report')).toBe(false)
+    })
+
+    test('false when the shortener is unconfigured', () => {
+      config.brkMnUrlShortener.apiUrl = undefined
+      expect(brkMnUrlShortener.isShortLink('https://brkmn.example.org/spring-report')).toBe(false)
+    })
+
+    test('false for an unparseable url', () => {
+      expect(brkMnUrlShortener.isShortLink('not a url')).toBe(false)
+    })
+  })
+
+  describe('resolveShortLink', () => {
+    test('resolves null without configuring an API URL or token, and never calls fetch', async () => {
+      config.brkMnUrlShortener.apiUrl = undefined
+      const spy = jest.spyOn(globalThis, 'fetch')
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')).toBeNull()
+      expect(spy).not.toHaveBeenCalled()
+    })
+
+    test('GETs <apiUrl>/api/v1/urls?shortened=<code> with the auth header and returns the destination', async () => {
+      const spy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(JSON.stringify({ urls: [successBody.url] }), { status: 200 }))
+
+      const result = await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')
+
+      expect(result).toBe('https://example.org/a/very/long/page')
+      expect(spy.mock.calls[0][0]).toBe('https://brkmn.example.org/api/v1/urls?shortened=spring-report')
+      expect(spy.mock.calls[0][1]?.headers).toEqual({ Authorization: 'Bearer test-token' })
+    })
+
+    test('resolves null when no url matches the short code', async () => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ urls: [] }), { status: 200 }))
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/does-not-exist')).toBeNull()
+    })
+
+    test('resolves null on a non-2xx response', async () => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 401 }))
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')).toBeNull()
+    })
+
+    test('resolves null on a network error rather than throwing', async () => {
+      jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'))
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')).toBeNull()
+    })
+
+    test('resolves null rather than passing through a non-https destination (e.g. a javascript: URL)', async () => {
+      // eslint-disable-next-line no-script-url -- the exact malicious value this test guards against
+      const body = { urls: [{ ...successBody.url, to: 'javascript:alert(1)' }] }
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }))
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')).toBeNull()
+    })
+
+    test('resolves null on malformed JSON instead of throwing', async () => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not json', { status: 200 }))
+      expect(await brkMnUrlShortener.resolveShortLink('https://brkmn.example.org/spring-report')).toBeNull()
+    })
+  })
 })

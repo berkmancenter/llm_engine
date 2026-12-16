@@ -175,8 +175,8 @@ describe('proactiveGroupAgent evaluate as configured by slackCommunityAssistant'
 
   // Merges the type's agentConfig defaults under the resolved instance config, the same way the
   // agent model's pre-validate hook does, so the test sees the window a real Slack agent gets.
-  function makeSlackAgent(messages: ReturnType<typeof makeMessage>[]) {
-    const resolved = resolveConversationType(
+  async function makeSlackAgent(messages: ReturnType<typeof makeMessage>[]) {
+    const resolved = await resolveConversationType(
       { properties: { slackChannel: 'C123', slackWorkspace: 'T123', slackBotToken: 'xoxb-test' } },
       slackCommunityAssistant
     )
@@ -195,7 +195,7 @@ describe('proactiveGroupAgent evaluate as configured by slackCommunityAssistant'
   }
 
   it('contributes on the daily tick when members chatted earlier that day', async () => {
-    const agent = makeSlackAgent([makeMessage({ channels: ['chat'], createdAt: new Date(Date.now() - 3 * HOUR_MS) })])
+    const agent = await makeSlackAgent([makeMessage({ channels: ['chat'], createdAt: new Date(Date.now() - 3 * HOUR_MS) })])
 
     const result = await proactiveGroupAgent.evaluate.call(agent, null)
 
@@ -203,7 +203,7 @@ describe('proactiveGroupAgent evaluate as configured by slackCommunityAssistant'
   })
 
   it('still returns OK (no contribution) when the only chat is older than a day and no goal is silence-compatible', async () => {
-    const agent = makeSlackAgent([makeMessage({ channels: ['chat'], createdAt: new Date(Date.now() - 30 * HOUR_MS) })])
+    const agent = await makeSlackAgent([makeMessage({ channels: ['chat'], createdAt: new Date(Date.now() - 30 * HOUR_MS) })])
 
     const result = await proactiveGroupAgent.evaluate.call(agent, null)
 

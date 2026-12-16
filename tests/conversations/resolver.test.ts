@@ -1,6 +1,9 @@
+import { jest } from '@jest/globals'
 import httpStatus from 'http-status'
-import resolveConversationType from '../../src/conversations/resolver.js'
+import resolveConversationType, { resolveDynamicProperties } from '../../src/conversations/resolver.js'
 import { ConversationType, Direction } from '../../src/types/index.types.js'
+import config from '../../src/config/config.js'
+import brkMnUrlShortener from '../../src/services/urlShorteners/brkMnUrlShortener.service.js'
 
 // Minimal conversation type used across most tests
 const baseType: ConversationType = {
@@ -16,8 +19,8 @@ const baseType: ConversationType = {
 
 describe('resolveConversationType', () => {
   describe('property validation', () => {
-    test('throws BAD_REQUEST when a required property is missing', () => {
-      expect(() => resolveConversationType({ properties: {} }, baseType)).toThrow(
+    test('throws BAD_REQUEST when a required property is missing', async () => {
+      await expect(resolveConversationType({ properties: {} }, baseType)).rejects.toThrow(
         expect.objectContaining({
           statusCode: httpStatus.BAD_REQUEST,
           message: "Required property 'requiredProp' is missing"
@@ -25,7 +28,7 @@ describe('resolveConversationType', () => {
       )
     })
 
-    test('throws BAD_REQUEST for an invalid enum value', () => {
+    test('throws BAD_REQUEST for an invalid enum value', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -41,12 +44,12 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      expect(() =>
+      await expect(
         resolveConversationType({ properties: { model: { llmPlatform: 'openai', llmModel: 'not-a-model' } } }, type)
-      ).toThrow(expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST }))
+      ).rejects.toThrow(expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST }))
     })
 
-    test('accepts a valid enum value', () => {
+    test('accepts a valid enum value', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -59,12 +62,10 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      expect(() =>
-        resolveConversationType({ properties: { model: { llmPlatform: 'openai', llmModel: 'gpt-4' } } }, type)
-      ).not.toThrow()
+      await resolveConversationType({ properties: { model: { llmPlatform: 'openai', llmModel: 'gpt-4' } } }, type)
     })
 
-    test('throws BAD_REQUEST for an invalid object key', () => {
+    test('throws BAD_REQUEST for an invalid object key', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -76,54 +77,52 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      expect(() => resolveConversationType({ properties: { categories: { tech: {}, unknown: {} } } }, type)).toThrow(
+      await expect(resolveConversationType({ properties: { categories: { tech: {}, unknown: {} } } }, type)).rejects.toThrow(
         expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST })
       )
     })
 
-    test('throws BAD_REQUEST when an object property is not an object', () => {
+    test('throws BAD_REQUEST when an object property is not an object', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'categories', required: false, type: 'object', schema: [{ name: 'tech' }] }]
       }
-      expect(() => resolveConversationType({ properties: { categories: 'not-an-object' } }, type)).toThrow(
+      await expect(resolveConversationType({ properties: { categories: 'not-an-object' } }, type)).rejects.toThrow(
         expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST })
       )
     })
 
-    test('throws BAD_REQUEST when a value fails its declared format', () => {
+    test('throws BAD_REQUEST when a value fails its declared format', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'meetingLink', required: false, type: 'string', format: 'zoomUrl' }]
       }
-      expect(() => resolveConversationType({ properties: { meetingLink: 'https://evil.com/j/1' } }, type)).toThrow(
+      await expect(resolveConversationType({ properties: { meetingLink: 'https://evil.com/j/1' } }, type)).rejects.toThrow(
         expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST })
       )
     })
 
-    test('accepts a value that satisfies its declared format', () => {
+    test('accepts a value that satisfies its declared format', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'meetingLink', required: false, type: 'string', format: 'zoomUrl' }]
       }
-      expect(() => resolveConversationType({ properties: { meetingLink: 'https://zoom.us/j/1' } }, type)).not.toThrow()
+      await resolveConversationType({ properties: { meetingLink: 'https://zoom.us/j/1' } }, type)
     })
 
-    test('does not throw for a missing required property when allowDraft is set', () => {
-      expect(() => resolveConversationType({ properties: {} }, baseType, true)).not.toThrow()
+    test('does not throw for a missing required property when allowDraft is set', async () => {
+      await resolveConversationType({ properties: {} }, baseType, true)
     })
 
-    test('does not throw for an invalid format when allowDraft is set', () => {
+    test('does not throw for an invalid format when allowDraft is set', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'meetingLink', required: false, type: 'string', format: 'zoomUrl' }]
       }
-      expect(() =>
-        resolveConversationType({ properties: { meetingLink: 'https://evil.com/j/1' } }, type, true)
-      ).not.toThrow()
+      await resolveConversationType({ properties: { meetingLink: 'https://evil.com/j/1' } }, type, true)
     })
 
-    test('still throws for an invalid enum even when allowDraft is set', () => {
+    test('still throws for an invalid enum even when allowDraft is set', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -136,29 +135,65 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      expect(() =>
+      await expect(
         resolveConversationType({ properties: { model: { llmPlatform: 'openai', llmModel: 'not-a-model' } } }, type, true)
-      ).toThrow(expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST }))
+      ).rejects.toThrow(expect.objectContaining({ statusCode: httpStatus.BAD_REQUEST }))
+    })
+  })
+
+  describe('dynamic property resolution', () => {
+    const originalApiUrl = config.brkMnUrlShortener.apiUrl
+    const type: ConversationType = {
+      ...baseType,
+      properties: [{ name: 'requiredProp', required: true, type: 'string', resolve: 'shortLink' }]
+    }
+
+    beforeEach(() => {
+      config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+      config.brkMnUrlShortener.apiUrl = originalApiUrl
+    })
+
+    test('resolves a `resolve`-declaring property before validating or templating it', async () => {
+      jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/123456789')
+
+      const result = await resolveConversationType(
+        { properties: { requiredProp: 'https://brkmn.example.org/spring-report' } },
+        type
+      )
+
+      expect(result.properties.requiredProp).toBe('https://zoom.us/j/123456789')
+    })
+
+    test('propagates a resolution failure as a BAD_REQUEST rejection', async () => {
+      jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+
+      await expect(
+        resolveConversationType({ properties: { requiredProp: 'https://brkmn.example.org/spring-report' } }, type)
+      ).rejects.toMatchObject({ statusCode: httpStatus.BAD_REQUEST })
     })
   })
 
   describe('property defaults', () => {
-    test('applies simple default for missing optional property', () => {
-      const result = resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
+    test('applies simple default for missing optional property', async () => {
+      const result = await resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
       expect(result.properties.optionalProp).toBe('default-value')
     })
 
-    test('does not overwrite a provided value with a default', () => {
-      const result = resolveConversationType({ properties: { requiredProp: 'val', optionalProp: 'custom' } }, baseType)
+    test('does not overwrite a provided value with a default', async () => {
+      const result = await resolveConversationType({ properties: { requiredProp: 'val', optionalProp: 'custom' } }, baseType)
       expect(result.properties.optionalProp).toBe('custom')
     })
 
-    test('leaves property absent when no default is defined', () => {
-      const result = resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
+    test('leaves property absent when no default is defined', async () => {
+      const result = await resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
       expect('noDefault' in result.properties).toBe(false)
     })
 
-    test('builds object default from schema defaultX fields', () => {
+    test('builds object default from schema defaultX fields', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -173,7 +208,7 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       expect(result.properties.categories).toEqual({
         tech: { enabled: true, weight: 2 },
         science: { enabled: false, weight: 1 }
@@ -206,53 +241,53 @@ describe('resolveConversationType', () => {
       ]
     }
 
-    test('feature is stored as disabled when not requested', () => {
-      const result = resolveConversationType({ features: [] }, typeWithFeature)
+    test('feature is stored as disabled when not requested', async () => {
+      const result = await resolveConversationType({ features: [] }, typeWithFeature)
       expect(result.features).toContainEqual({ name: 'myFeature', enabled: false })
     })
 
-    test('enables feature with defaults when requested without config', () => {
-      const result = resolveConversationType({ features: [{ name: 'myFeature' }] }, typeWithFeature)
+    test('enables feature with defaults when requested without config', async () => {
+      const result = await resolveConversationType({ features: [{ name: 'myFeature' }] }, typeWithFeature)
       expect(result.features).toContainEqual({ name: 'myFeature', enabled: true, config: { interval: 5 } })
     })
 
-    test('enables feature and merges provided config over defaults', () => {
-      const result = resolveConversationType(
+    test('enables feature and merges provided config over defaults', async () => {
+      const result = await resolveConversationType(
         { features: [{ name: 'myFeature', config: { interval: 10 } }] },
         typeWithFeature
       )
       expect(result.features).toContainEqual({ name: 'myFeature', enabled: true, config: { interval: 10 } })
     })
 
-    test('omits config when feature has no properties and none provided', () => {
-      const result = resolveConversationType({ features: [{ name: 'simpleFeature' }] }, typeWithFeature)
+    test('omits config when feature has no properties and none provided', async () => {
+      const result = await resolveConversationType({ features: [{ name: 'simpleFeature' }] }, typeWithFeature)
       expect(result.features).toContainEqual({ name: 'simpleFeature', enabled: true })
       expect(result.features.find((f) => f.name === 'simpleFeature')).not.toHaveProperty('config')
     })
 
-    test('includes feature agents in agentTypes when feature is enabled', () => {
-      const result = resolveConversationType({ features: [{ name: 'myFeature' }] }, typeWithFeature)
+    test('includes feature agents in agentTypes when feature is enabled', async () => {
+      const result = await resolveConversationType({ features: [{ name: 'myFeature' }] }, typeWithFeature)
       expect(result.agentTypes.some((a) => a.name === 'featureAgent')).toBe(true)
     })
 
-    test('excludes feature agents from agentTypes when feature is disabled', () => {
-      const result = resolveConversationType({ features: [] }, typeWithFeature)
+    test('excludes feature agents from agentTypes when feature is disabled', async () => {
+      const result = await resolveConversationType({ features: [] }, typeWithFeature)
       expect(result.agentTypes.some((a) => a.name === 'featureAgent')).toBe(false)
     })
   })
 
   describe('agent resolution', () => {
-    test('includes base agents', () => {
+    test('includes base agents', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
         agents: [{ name: 'baseAgent' }]
       }
-      const result = resolveConversationType({}, type)
+      const result = await resolveConversationType({}, type)
       expect(result.agentTypes).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'baseAgent' })]))
     })
 
-    test('resolves agent properties via $ref into resolved properties', () => {
+    test('resolves agent properties via $ref into resolved properties', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [
@@ -265,23 +300,23 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       const agent = result.agentTypes.find((a) => a.name === 'myAgent')
       expect(agent?.properties).toEqual({ llmModel: 'gpt-4', llmPlatform: 'openai' })
     })
 
-    test('resolves agent properties via $ref with custom as key', () => {
+    test('resolves agent properties via $ref with custom as key', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'myProp', required: false, type: 'string', default: 'hello' }],
         agents: [{ name: 'myAgent', properties: [{ $ref: 'myProp', as: 'agentConfig.greeting' }] }]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       const agent = result.agentTypes.find((a) => a.name === 'myAgent')
       expect(agent?.properties).toEqual({ agentConfig: { greeting: 'hello' } })
     })
 
-    test('resolves a feature toggle into agentConfig as a boolean (seriesHistory pattern)', () => {
+    test('resolves a feature toggle into agentConfig as a boolean (seriesHistory pattern)', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -300,19 +335,19 @@ describe('resolveConversationType', () => {
       }
 
       // Disabled (default OFF) when not requested
-      const offResult = resolveConversationType({ properties: {}, features: [] }, type)
+      const offResult = await resolveConversationType({ properties: {}, features: [] }, type)
       expect(offResult.agentTypes.find((a) => a.name === 'myAgent')?.properties).toEqual({
         agentConfig: { seriesHistory: false }
       })
 
       // Enabled when requested
-      const onResult = resolveConversationType({ properties: {}, features: [{ name: 'seriesHistory' }] }, type)
+      const onResult = await resolveConversationType({ properties: {}, features: [{ name: 'seriesHistory' }] }, type)
       expect(onResult.agentTypes.find((a) => a.name === 'myAgent')?.properties).toEqual({
         agentConfig: { seriesHistory: true }
       })
     })
 
-    test('resolves agent properties via ConfigProperty name/default', () => {
+    test('resolves agent properties via ConfigProperty name/default', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -323,34 +358,34 @@ describe('resolveConversationType', () => {
           }
         ]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       const agent = result.agentTypes.find((a) => a.name === 'myAgent')
       expect(agent?.properties).toEqual({ agentConfig: { botName: 'Bot' } })
     })
   })
 
   describe('conversationFields', () => {
-    test('resolves a top-level property via $ref onto conversationFields', () => {
+    test('resolves a top-level property via $ref onto conversationFields', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'myProp', required: false, type: 'string', default: 'hello' }],
         propertyBindings: [{ $ref: 'myProp' }]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       expect(result.conversationFields).toEqual({ myProp: 'hello' })
     })
 
-    test('supports a custom destination key via as', () => {
+    test('supports a custom destination key via as', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [{ name: 'myProp', required: false, type: 'string', default: 'hello' }],
         propertyBindings: [{ $ref: 'myProp', as: 'renamedProp' }]
       }
-      const result = resolveConversationType({ properties: {} }, type)
+      const result = await resolveConversationType({ properties: {} }, type)
       expect(result.conversationFields).toEqual({ renamedProp: 'hello' })
     })
 
-    test('resolves a feature-nested property via $ref onto conversationFields (preEventMinutes pattern)', () => {
+    test('resolves a feature-nested property via $ref onto conversationFields (preEventMinutes pattern)', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -367,11 +402,11 @@ describe('resolveConversationType', () => {
         ],
         propertyBindings: [{ $ref: 'pregame.preEventMinutes' }]
       }
-      const result = resolveConversationType({ features: [{ name: 'pregame' }] }, type)
+      const result = await resolveConversationType({ features: [{ name: 'pregame' }] }, type)
       expect(result.conversationFields).toEqual({ preEventMinutes: 15 })
     })
 
-    test('omits the field when the referenced feature is disabled', () => {
+    test('omits the field when the referenced feature is disabled', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -388,12 +423,12 @@ describe('resolveConversationType', () => {
         ],
         propertyBindings: [{ $ref: 'pregame.preEventMinutes' }]
       }
-      const result = resolveConversationType({ features: [] }, type)
+      const result = await resolveConversationType({ features: [] }, type)
       expect(result.conversationFields).toEqual({})
     })
 
-    test('returns an empty object when the conversation type declares no propertyBindings', () => {
-      const result = resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
+    test('returns an empty object when the conversation type declares no propertyBindings', async () => {
+      const result = await resolveConversationType({ properties: { requiredProp: 'val' } }, baseType)
       expect(result.conversationFields).toEqual({})
     })
   })
@@ -415,26 +450,26 @@ describe('resolveConversationType', () => {
       }
     }
 
-    test('matches adapter by platform name', () => {
-      const result = resolveConversationType({ platforms: ['zoom'], properties: {} }, typeWithAdapters)
+    test('matches adapter by platform name', async () => {
+      const result = await resolveConversationType({ platforms: ['zoom'], properties: {} }, typeWithAdapters)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ type: 'zoom' })
     })
 
-    test('falls back to default adapter when no platform matched', () => {
-      const result = resolveConversationType({ platforms: ['web'], properties: {} }, typeWithAdapters)
+    test('falls back to default adapter when no platform matched', async () => {
+      const result = await resolveConversationType({ platforms: ['web'], properties: {} }, typeWithAdapters)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ type: 'web' })
     })
 
-    test('uses default adapter when no platforms provided', () => {
-      const result = resolveConversationType({ properties: {} }, typeWithAdapters)
+    test('uses default adapter when no platforms provided', async () => {
+      const result = await resolveConversationType({ properties: {} }, typeWithAdapters)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ type: 'web' })
     })
 
-    test('resolves handlebars property references in adapter config', () => {
-      const result = resolveConversationType(
+    test('resolves handlebars property references in adapter config', async () => {
+      const result = await resolveConversationType(
         { platforms: ['zoom'], properties: { meetingUrl: 'https://zoom.us/j/456' } },
         typeWithAdapters
       )
@@ -459,17 +494,17 @@ describe('resolveConversationType', () => {
         }
       }
 
-      test('resolves the #if branch when the compared values are equal', () => {
-        const result = resolveConversationType({ platforms: ['zoom'], properties: { mode: 'a' } }, typeWithEq)
+      test('resolves the #if branch when the compared values are equal', async () => {
+        const result = await resolveConversationType({ platforms: ['zoom'], properties: { mode: 'a' } }, typeWithEq)
         expect(result.adapters[0]).toMatchObject({ config: { matched: 'yes' } })
       })
 
-      test('resolves the {{else}} branch when the compared values differ', () => {
-        const result = resolveConversationType({ platforms: ['zoom'], properties: { mode: 'b' } }, typeWithEq)
+      test('resolves the {{else}} branch when the compared values differ', async () => {
+        const result = await resolveConversationType({ platforms: ['zoom'], properties: { mode: 'b' } }, typeWithEq)
         expect(result.adapters[0]).toMatchObject({ config: { matched: 'no' } })
       })
 
-      test("works against a nested property path, e.g. a feature's own sub-property", () => {
+      test("works against a nested property path, e.g. a feature's own sub-property", async () => {
         const typeWithFeatureAndEq: ConversationType = {
           ...baseType,
           properties: [],
@@ -492,13 +527,13 @@ describe('resolveConversationType', () => {
           }
         }
 
-        const fast = resolveConversationType(
+        const fast = await resolveConversationType(
           { platforms: ['zoom'], features: [{ name: 'myFeature', config: { interval: 1 } }] },
           typeWithFeatureAndEq
         )
         expect(fast.adapters[0]).toMatchObject({ config: { fast: 'yes' } })
 
-        const slow = resolveConversationType(
+        const slow = await resolveConversationType(
           { platforms: ['zoom'], features: [{ name: 'myFeature', config: { interval: 5 } }] },
           typeWithFeatureAndEq
         )
@@ -507,7 +542,7 @@ describe('resolveConversationType', () => {
         // The feature disabled entirely: properties.myFeature is false, so .interval is simply
         // undefined — never equal to 1 — same safety property voiceOutput/voiceDestination
         // relies on (can't accidentally match a comparison value via an absent feature).
-        const disabled = resolveConversationType(
+        const disabled = await resolveConversationType(
           { platforms: ['zoom'], features: [{ name: 'myFeature', enabled: false }] },
           typeWithFeatureAndEq
         )
@@ -515,13 +550,13 @@ describe('resolveConversationType', () => {
       })
     })
 
-    test('returns empty adapters when no match and no default', () => {
+    test('returns empty adapters when no match and no default', async () => {
       const type: ConversationType = { ...baseType, properties: [], adapters: { zoom: { type: 'zoom' } } }
-      const result = resolveConversationType({ platforms: ['web'] }, type)
+      const result = await resolveConversationType({ platforms: ['web'] }, type)
       expect(result.adapters).toHaveLength(0)
     })
 
-    test('matches composite platform key over individual keys', () => {
+    test('matches composite platform key over individual keys', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -531,12 +566,12 @@ describe('resolveConversationType', () => {
           default: { type: 'web' }
         }
       }
-      const result = resolveConversationType({ platforms: ['zoom', 'nextspace'] }, type)
+      const result = await resolveConversationType({ platforms: ['zoom', 'nextspace'] }, type)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ config: { variant: 'hybrid' } })
     })
 
-    test('composite key matches regardless of platform order', () => {
+    test('composite key matches regardless of platform order', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -545,12 +580,12 @@ describe('resolveConversationType', () => {
           default: { type: 'web' }
         }
       }
-      const result = resolveConversationType({ platforms: ['nextspace', 'zoom'] }, type)
+      const result = await resolveConversationType({ platforms: ['nextspace', 'zoom'] }, type)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ config: { variant: 'hybrid' } })
     })
 
-    test('falls back to per-platform adapters when no composite key matches', () => {
+    test('falls back to per-platform adapters when no composite key matches', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
@@ -560,7 +595,7 @@ describe('resolveConversationType', () => {
         }
       }
       // Only zoom platform — matches single 'zoom' key, not composite
-      const result = resolveConversationType({ platforms: ['zoom'] }, type)
+      const result = await resolveConversationType({ platforms: ['zoom'] }, type)
       expect(result.adapters).toHaveLength(1)
       expect(result.adapters[0]).toMatchObject({ type: 'zoom' })
       expect((result.adapters[0] as { config?: { variant?: string } }).config?.variant).toBeUndefined()
@@ -591,8 +626,8 @@ describe('resolveConversationType', () => {
       ]
     }
 
-    test('includes only DM goals when no features are enabled', () => {
-      const result = resolveConversationType({ features: [] }, typeWithGroupChatFeatures)
+    test('includes only DM goals when no features are enabled', async () => {
+      const result = await resolveConversationType({ features: [] }, typeWithGroupChatFeatures)
       expect(result.goals).toEqual([
         'private_reassure',
         'private_not_alone',
@@ -601,8 +636,8 @@ describe('resolveConversationType', () => {
       ])
     })
 
-    test('includes facilitative goals when collectiveVoice is enabled', () => {
-      const result = resolveConversationType({ features: [{ name: 'collectiveVoice' }] }, typeWithGroupChatFeatures)
+    test('includes facilitative goals when collectiveVoice is enabled', async () => {
+      const result = await resolveConversationType({ features: [{ name: 'collectiveVoice' }] }, typeWithGroupChatFeatures)
       expect(result.goals).toEqual(
         expect.arrayContaining([
           'synthesize_discussion',
@@ -617,16 +652,16 @@ describe('resolveConversationType', () => {
       expect(result.goals).not.toContain('socratic_probe')
     })
 
-    test('includes challenge goals when catalyst is enabled', () => {
-      const result = resolveConversationType({ features: [{ name: 'catalyst' }] }, typeWithGroupChatFeatures)
+    test('includes challenge goals when catalyst is enabled', async () => {
+      const result = await resolveConversationType({ features: [{ name: 'catalyst' }] }, typeWithGroupChatFeatures)
       expect(result.goals).toEqual(
         expect.arrayContaining(['provoke_participation', 'play_commentary', 'poll_reveal', 'socratic_probe'])
       )
       expect(result.goals).not.toContain('synthesize_discussion')
     })
 
-    test('includes all goals when both collectiveVoice and catalyst are enabled', () => {
-      const result = resolveConversationType(
+    test('includes all goals when both collectiveVoice and catalyst are enabled', async () => {
+      const result = await resolveConversationType(
         { features: [{ name: 'collectiveVoice' }, { name: 'catalyst' }] },
         typeWithGroupChatFeatures
       )
@@ -635,8 +670,8 @@ describe('resolveConversationType', () => {
       )
     })
 
-    test('sets neutral behaviorPolicy baseline regardless of features', () => {
-      const result = resolveConversationType({ features: [] }, typeWithGroupChatFeatures)
+    test('sets neutral behaviorPolicy baseline regardless of features', async () => {
+      const result = await resolveConversationType({ features: [] }, typeWithGroupChatFeatures)
       expect(result.behaviorPolicy.globalPolicy).toMatchObject({
         tone: 'warmSupportive',
         verbosity: 'brief',
@@ -651,26 +686,79 @@ describe('resolveConversationType', () => {
   })
 
   describe('passthrough fields', () => {
-    test('returns channels from conversation type', () => {
+    test('returns channels from conversation type', async () => {
       const type: ConversationType = {
         ...baseType,
         properties: [],
         channels: [{ name: 'main' }, { name: 'moderator' }]
       }
-      const result = resolveConversationType({}, type)
+      const result = await resolveConversationType({}, type)
       expect(result.channels).toEqual([{ name: 'main' }, { name: 'moderator' }])
     })
 
-    test('returns empty array when no channels defined', () => {
+    test('returns empty array when no channels defined', async () => {
       const type: ConversationType = { ...baseType, properties: [] }
-      const result = resolveConversationType({}, type)
+      const result = await resolveConversationType({}, type)
       expect(result.channels).toEqual([])
     })
 
-    test('returns enableDMs from conversation type', () => {
+    test('returns enableDMs from conversation type', async () => {
       const type: ConversationType = { ...baseType, properties: [], enableDMs: ['agents'] }
-      const result = resolveConversationType({}, type)
+      const result = await resolveConversationType({}, type)
       expect(result.enableDMs).toEqual(['agents'])
+    })
+  })
+})
+
+describe('resolveDynamicProperties', () => {
+  const originalApiUrl = config.brkMnUrlShortener.apiUrl
+  const propDefs: ConversationType['properties'] = [
+    { name: 'zoomMeetingUrl', required: true, type: 'string', resolve: 'shortLink' },
+    { name: 'botName', required: false, type: 'string' }
+  ]
+
+  beforeEach(() => {
+    config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    config.brkMnUrlShortener.apiUrl = originalApiUrl
+  })
+
+  test('is a no-op when properties is undefined', async () => {
+    await expect(resolveDynamicProperties(undefined, propDefs)).resolves.toBeUndefined()
+  })
+
+  test('rewrites, in place, only the property declaring a resolver', async () => {
+    jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/123456789')
+    const properties: Record<string, unknown> = {
+      zoomMeetingUrl: 'https://brkmn.example.org/spring-report',
+      botName: 'My Bot'
+    }
+
+    await resolveDynamicProperties(properties, propDefs)
+
+    expect(properties.zoomMeetingUrl).toBe('https://zoom.us/j/123456789')
+    expect(properties.botName).toBe('My Bot')
+  })
+
+  test('skips a property declaring a resolver when it is absent from the input', async () => {
+    const resolveSpy = jest.spyOn(brkMnUrlShortener, 'resolveShortLink')
+    const properties: Record<string, unknown> = { botName: 'My Bot' }
+
+    await resolveDynamicProperties(properties, propDefs)
+
+    expect(resolveSpy).not.toHaveBeenCalled()
+    expect(properties).toEqual({ botName: 'My Bot' })
+  })
+
+  test('propagates a rejection from the resolver', async () => {
+    jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+    const properties: Record<string, unknown> = { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+
+    await expect(resolveDynamicProperties(properties, propDefs)).rejects.toMatchObject({
+      statusCode: httpStatus.BAD_REQUEST
     })
   })
 })

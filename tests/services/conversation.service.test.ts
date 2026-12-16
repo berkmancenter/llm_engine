@@ -368,6 +368,74 @@ describe('Conversation service methods', () => {
         })
       })
 
+      describe('a brk.mn short-link zoomMeetingUrl', () => {
+        const originalApiUrl = config.brkMnUrlShortener.apiUrl
+        const originalApiToken = config.brkMnUrlShortener.apiToken
+
+        beforeEach(() => {
+          config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+          config.brkMnUrlShortener.apiToken = 'test-token'
+        })
+
+        afterEach(() => {
+          jest.restoreAllMocks()
+          config.brkMnUrlShortener.apiUrl = originalApiUrl
+          config.brkMnUrlShortener.apiToken = originalApiToken
+        })
+
+        test('is resolved to its destination before being saved as the adapter meetingUrl', async () => {
+          const resolveSpy = jest
+            .spyOn(brkMnUrlShortener, 'resolveShortLink')
+            .mockResolvedValue('https://zoom.us/j/123456789?pwd=12345')
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+          }
+
+          const conversation = await conversationService.createConversationFromType(params, registeredUser)
+
+          expect(resolveSpy).toHaveBeenCalledWith('https://brkmn.example.org/spring-report')
+          const adapters = await Adapter.find({ conversation: conversation._id })
+          expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/123456789?pwd=12345')
+        })
+
+        test('throws rather than saving the short link when resolution fails', async () => {
+          jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+          }
+
+          await expect(conversationService.createConversationFromType(params, registeredUser)).rejects.toMatchObject({
+            statusCode: httpStatus.BAD_REQUEST
+          })
+          expect(await Conversation.findOne({ name: 'Test Event Assistant' })).toBeNull()
+        })
+
+        test('a plain zoom.us URL is left untouched and never triggers a resolve lookup', async () => {
+          const resolveSpy = jest.spyOn(brkMnUrlShortener, 'resolveShortLink')
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://zoom.us/j/123456789?pwd=12345' }
+          }
+
+          const conversation = await conversationService.createConversationFromType(params, registeredUser)
+
+          expect(resolveSpy).not.toHaveBeenCalled()
+          const adapters = await Adapter.find({ conversation: conversation._id })
+          expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/123456789?pwd=12345')
+        })
+      })
+
       test('should use default adapter config when specified platform is not in adapter mapping', async () => {
         const params = {
           type: 'eventAssistant',
@@ -2133,6 +2201,49 @@ describe('Conversation service methods', () => {
       )
       const adapters = await Adapter.find({ conversation: conversation._id })
       expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/999999999')
+    })
+
+    describe('updating the Zoom meeting URL to a brk.mn short link', () => {
+      const originalApiUrl = config.brkMnUrlShortener.apiUrl
+      const originalApiToken = config.brkMnUrlShortener.apiToken
+
+      beforeEach(() => {
+        config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+        config.brkMnUrlShortener.apiToken = 'test-token'
+      })
+
+      afterEach(() => {
+        jest.restoreAllMocks()
+        config.brkMnUrlShortener.apiUrl = originalApiUrl
+        config.brkMnUrlShortener.apiToken = originalApiToken
+      })
+
+      test('is resolved before being synced to the adapter', async () => {
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/999999999')
+
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' } },
+          registeredUser
+        )
+
+        expect(result!.properties!.zoomMeetingUrl).toBe('https://zoom.us/j/999999999')
+        const adapters = await Adapter.find({ conversation: conversation._id })
+        expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/999999999')
+      })
+
+      test('throws and leaves the adapter unchanged when resolution fails', async () => {
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+
+        await expect(
+          conversationService.updateConversation(
+            { id: conversation._id.toString(), properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' } },
+            registeredUser
+          )
+        ).rejects.toMatchObject({ statusCode: httpStatus.BAD_REQUEST })
+
+        const adapters = await Adapter.find({ conversation: conversation._id })
+        expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/111111111')
+      })
     })
 
     test('should update the bot name on the linked adapter', async () => {

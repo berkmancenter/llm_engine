@@ -15,8 +15,8 @@ describe('eventAssistant seriesHistory feature wiring', () => {
     expect(agent?.properties).toEqual(expect.arrayContaining([{ $ref: 'seriesHistory', as: 'agentConfig.seriesHistory' }]))
   })
 
-  test('resolves agentConfig.seriesHistory=false when the feature is not requested (default OFF)', () => {
-    const result = resolveConversationType(
+  test('resolves agentConfig.seriesHistory=false when the feature is not requested (default OFF)', async () => {
+    const result = await resolveConversationType(
       { properties: { zoomMeetingUrl: 'https://zoom.us/j/123' }, features: [] },
       eventAssistantType
     )
@@ -24,8 +24,8 @@ describe('eventAssistant seriesHistory feature wiring', () => {
     expect(agent?.properties).toMatchObject({ agentConfig: { seriesHistory: false } })
   })
 
-  test('resolves agentConfig.seriesHistory=true when the feature is enabled', () => {
-    const result = resolveConversationType(
+  test('resolves agentConfig.seriesHistory=true when the feature is enabled', async () => {
+    const result = await resolveConversationType(
       { properties: { zoomMeetingUrl: 'https://zoom.us/j/123' }, features: [{ name: 'seriesHistory' }] },
       eventAssistantType
     )

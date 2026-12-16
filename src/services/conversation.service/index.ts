@@ -19,7 +19,7 @@ import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
 import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
-import resolveConversationType, { resolveFeatures } from '../../conversations/resolver.js'
+import resolveConversationType, { resolveFeatures, resolveDynamicProperties } from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
 import transcript from '../../agents/helpers/transcript.js'
@@ -150,6 +150,7 @@ async function buildEventLinksForConversation(conversation): Promise<Record<stri
   }
   return Object.keys(result).length > 0 ? result : undefined
 }
+
 /* A Draft conversation can no longer be edited once its scheduled start time is imminent;
    past this point the owner should create a new event rather than editing this one. */
 const draftEditLockoutMs = 6 * 60 * 1000 // 6 minutes
@@ -448,7 +449,7 @@ const createConversationFromType = async (params, user, { allowDraft = false } =
     throw new ApiError(httpStatus.NOT_FOUND, `Invalid platform(s): ${invalidPlatforms.join(', ')}`)
   }
 
-  const resolved = resolveConversationType(params, conversationType, allowDraft)
+  const resolved = await resolveConversationType(params, conversationType, allowDraft)
   return createConversation({ ...params, conversationType: type, ...resolved, ...resolved.conversationFields }, user, {
     allowDraft
   })
@@ -519,6 +520,11 @@ const updateConversation = async (conversationBody, user) => {
   const oldResources = incomingResources !== undefined ? [...conversationDoc.resources] : null
   const oldFeatures = incomingFeatures !== undefined ? conversationDoc.features : undefined
 
+  await resolveDynamicProperties(
+    incomingProperties,
+    getConversationType(type ?? conversationDoc.conversationType ?? '')?.properties ?? []
+  )
+
   /* updateDocument sets doc[key] = body[key] directly, so passing properties through
      would overwrite all existing keys with only what the caller sent. We merge manually
      so only the changed keys are affected. */
@@ -587,13 +593,15 @@ const updateConversation = async (conversationBody, user) => {
            binding whose feature was just disabled gets cleared instead of left stale — leaving
            it stale would make isPreEventWindowOpen keep reporting a window long after the
            feature (and its agent) were removed. */
-        const resolved = resolveConversationType(
+        const resolved = await resolveConversationType(
           { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: incomingFeatures },
           convType
         )
-        const previousFields = resolveConversationType(
-          { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: oldFeatures ?? [] },
-          convType
+        const previousFields = (
+          await resolveConversationType(
+            { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: oldFeatures ?? [] },
+            convType
+          )
         ).conversationFields
         for (const key of Object.keys(previousFields)) {
           if (!(key in resolved.conversationFields)) {
@@ -653,7 +661,7 @@ const updateConversation = async (conversationBody, user) => {
       // conversationDoc.conversationType is always set for a persisted conversation
       const convType = conversationDoc.conversationType ? getConversationType(conversationDoc.conversationType) : null
       if (convType) {
-        const resolved = resolveConversationType(
+        const resolved = await resolveConversationType(
           {
             platforms: incomingPlatforms,
             properties: conversationDoc.properties,
@@ -723,7 +731,7 @@ const updateConversation = async (conversationBody, user) => {
     /* Fall back to the conversation's existing features if none were sent with this
        request. Without this, a type-only update would drop all feature-gated agents. */
     const previousFeatures = conversationDoc.features ?? []
-    const resolved = resolveConversationType(
+    const resolved = await resolveConversationType(
       {
         platforms: effectivePlatforms,
         properties: conversationDoc.properties,
@@ -773,7 +781,7 @@ const updateConversation = async (conversationBody, user) => {
      check makes this a no-op on every update that doesn't need it. */
   const conversationType = conversationDoc!.conversationType ? getConversationType(conversationDoc!.conversationType) : null
   if (conversationType && satisfiesTypeProperties(conversationDoc!)) {
-    const resolved = resolveConversationType(
+    const resolved = await resolveConversationType(
       {
         platforms: conversationDoc!.platforms,
         properties: conversationDoc!.properties,

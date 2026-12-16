@@ -13,7 +13,8 @@ const backChannel: ConversationType = {
       label: 'Zoom Meeting URL',
       description: 'The zoom meeting link for transcription purposes',
       required: true,
-      type: 'string'
+      type: 'string',
+      resolve: 'shortLink'
     },
     {
       name: 'botName',

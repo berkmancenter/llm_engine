@@ -10,6 +10,7 @@ import { Adapter, Conversation, Topic } from '../../../../src/models/index.js'
 import { insertUsers } from '../../../fixtures/user.fixture.js'
 import plannerService from '../../../../src/services/eventSetup/planner.service.js'
 import conversationService from '../../../../src/services/conversation.service/index.js'
+import brkMnUrlShortener from '../../../../src/services/urlShorteners/brkMnUrlShortener.service.js'
 import {
   resolveOrganizer,
   resolveTopic,
@@ -974,6 +975,54 @@ describe('emailSetup.service', () => {
       expect(conversation).toBeNull()
       expect(await Conversation.countDocuments()).toBe(0)
       expect(sendOnDemandEventFailedSpy).toHaveBeenCalledWith(organizer.email, 'invalidZoomLink')
+    })
+
+    describe('a brk.mn short-link zoom link', () => {
+      const originalApiUrl = config.brkMnUrlShortener.apiUrl
+
+      beforeEach(() => {
+        config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+      })
+
+      afterEach(() => {
+        jest.restoreAllMocks()
+        config.brkMnUrlShortener.apiUrl = originalApiUrl
+      })
+
+      it('is resolved to its destination and used as the conversation Zoom link', async () => {
+        await insertUsers([newUser(`org@${allowedDomain}`)])
+        planConversationFromEmailSpy.mockResolvedValue({ zoomLink: 'https://brkmn.example.org/spring-report' })
+        const resolveSpy = jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/123456789')
+
+        const conversation = await createConversationFromEmail(buildEmail({}, `org@${allowedDomain}`))
+
+        expect(resolveSpy).toHaveBeenCalledWith('https://brkmn.example.org/spring-report')
+        expect(conversation!.properties!.zoomMeetingUrl).toBe('https://zoom.us/j/123456789')
+      })
+
+      it('creates no conversation and sends an invalidZoomLink failure email when the short link fails to resolve', async () => {
+        const [organizer] = await insertUsers([newUser(`org@${allowedDomain}`)])
+        planConversationFromEmailSpy.mockResolvedValue({ zoomLink: 'https://brkmn.example.org/spring-report' })
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+
+        const conversation = await createConversationFromEmail(buildEmail({}, `org@${allowedDomain}`))
+
+        expect(conversation).toBeNull()
+        expect(await Conversation.countDocuments()).toBe(0)
+        expect(sendOnDemandEventFailedSpy).toHaveBeenCalledWith(organizer.email, 'invalidZoomLink')
+      })
+
+      it('dedups a repeat email against the conversation created from the same short link', async () => {
+        planConversationFromEmailSpy.mockResolvedValue({ zoomLink: 'https://brkmn.example.org/spring-report' })
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/123456789')
+        await insertUsers([newUser(`org@${allowedDomain}`)])
+        const first = await createConversationFromEmail(buildEmail({ messageId: 'MSG-SHORT-A' }, `org@${allowedDomain}`))
+
+        const second = await createConversationFromEmail(buildEmail({ messageId: 'MSG-SHORT-B' }, `org@${allowedDomain}`))
+
+        expect(second!._id.toString()).toBe(first!._id.toString())
+        expect(await Conversation.countDocuments()).toBe(1)
+      })
     })
 
     it('replies with the existing links instead of creating a duplicate when already in that meeting', async () => {

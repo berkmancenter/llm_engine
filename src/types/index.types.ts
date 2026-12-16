@@ -639,6 +639,12 @@ export interface IExperiment {
    the matching validator together. */
 export type PropertyFormat = 'zoomUrl'
 
+/* Names a real async resolver (see conversations/propertyResolvers.ts) that rewrites a property's
+   submitted value before anything else reads it — format validation included, since a resolver
+   can exist precisely to fix a value that would otherwise fail one (e.g. a short link standing in
+   for the URL it redirects to). */
+export type PropertyResolver = 'shortLink'
+
 export interface ConfigProperty {
   name: string
   as?: string // destination key (supports dot notation for nesting); defaults to name
@@ -652,6 +658,7 @@ export interface ConfigProperty {
   itemKey?: string
   schema?: Array<object>
   format?: PropertyFormat // extra validation beyond `type`, run on create and for draft status
+  resolve?: PropertyResolver // rewrite the submitted value before validation/templating sees it
   showForPlatforms?: string[] // only show this property when the conversation is on one of these platforms
 }
 
