@@ -2244,6 +2244,33 @@ describe('Conversation service methods', () => {
         const adapters = await Adapter.find({ conversation: conversation._id })
         expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/111111111')
       })
+
+      // Regression test: a property resolved as a side effect of resolveConversationType (e.g.
+      // inside the feature-reconciliation block below, which runs whenever `features` changes
+      // and passes conversationDoc.properties through resolveConversationType by reference)
+      // mutates it in place — Mongoose won't detect that inside a Mixed field without an
+      // explicit markModified('properties') before save(). Simulates a short link that was
+      // somehow left unresolved on the persisted document (bypassing the service layer, the way
+      // a draft created under allowDraft leniency legitimately could be) to prove an update that
+      // never touches `properties` itself still persists the resolution, not just the in-memory
+      // object. (satisfiesTypeProperties requires a valid zoomUrl format, so the "adapter may now
+      // be creatable" block can't be used for this: an unresolved short link fails that format
+      // check and the block is skipped entirely — the feature-toggle branch has no such gate.)
+      test('persists a short link resolved as a side effect of an unrelated feature update, not just in memory', async () => {
+        await Conversation.updateOne(
+          { _id: conversation._id },
+          { $set: { 'properties.zoomMeetingUrl': 'https://brkmn.example.org/stale-link' } }
+        )
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/999999999')
+
+        await conversationService.updateConversation(
+          { id: conversation._id.toString(), features: [{ name: 'seriesHistory', enabled: true }] },
+          registeredUser
+        )
+
+        const persisted = await Conversation.findById(conversation._id)
+        expect(persisted!.properties!.zoomMeetingUrl).toBe('https://zoom.us/j/999999999')
+      })
     })
 
     test('should update the bot name on the linked adapter', async () => {

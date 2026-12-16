@@ -586,6 +586,14 @@ const updateConversation = async (conversationBody, user) => {
            not explicitly false. */
         const enabledFeatureNames = new Set(incomingFeatures.filter((f) => f.enabled !== false).map((f) => f.name))
 
+        /* Resolved once, explicitly, rather than left to each resolveConversationType call below
+           independently re-running it as its own first step: both calls below share this same
+           conversationDoc.properties reference, so once resolution has mutated it in place here,
+           their own internal resolution pass is a guaranteed no-op. Mutates in place, so it must
+           be followed by markModified before the eventual save() — Mongoose won't detect a
+           change inside a Mixed field otherwise. */
+        await resolveDynamicProperties(conversationDoc.properties, convType.properties)
+
         /* Resolved once from the new feature set, the same way createConversationFromType
            resolves at creation, so a property bound onto the conversation (e.g. pregame's
            preEventMinutes) is applied here too rather than only when creating agents from
@@ -669,6 +677,10 @@ const updateConversation = async (conversationBody, user) => {
           },
           convType
         )
+        // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+        // short link resolved to its destination) — Mongoose won't detect that on its own inside
+        // a Mixed field.
+        conversationDoc.markModified('properties')
         for (const adapterProps of resolved.adapters) {
           const adapter = await adapterService.createAdapter(adapterProps, conversationDoc)
           conversationDoc.adapters.push(adapter)
@@ -739,6 +751,10 @@ const updateConversation = async (conversationBody, user) => {
       },
       conversationType
     )
+    // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+    // short link resolved to its destination) — Mongoose won't detect that on its own inside a
+    // Mixed field.
+    conversationDoc.markModified('properties')
     // Entries the new type doesn't define are kept, so switching back restores those choices
     conversationDoc.features = [
       ...resolved.features,
@@ -789,6 +805,10 @@ const updateConversation = async (conversationBody, user) => {
       },
       conversationType
     )
+    // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+    // short link resolved to its destination) — Mongoose won't detect that on its own inside a
+    // Mixed field.
+    conversationDoc!.markModified('properties')
     for (const adapterProps of resolved.adapters) {
       const adapterType = (adapterProps as { type?: string }).type
       const exists = await Adapter.findOne({ conversation: conversationDoc!._id, type: adapterType })
