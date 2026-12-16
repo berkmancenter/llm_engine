@@ -171,16 +171,27 @@ const resolvePropertyReferences = (obj, properties: Record<string, unknown>) => 
 /* Rewrites `properties` in place per each property's declared `resolve` (see
    propertyResolvers.ts), before anything else reads them. resolveConversationType calls this
    itself; exported separately too for a caller (updateConversation) that resolves a property
-   ahead of merging it into persisted state rather than ahead of a resolveConversationType call. */
+   ahead of merging it into persisted state rather than ahead of a resolveConversationType call.
+
+   allowDraft applies the same leniency here that validateProperties gives a missing or malformed
+   value: a resolution failure (e.g. a short link that can't be looked up right now) leaves the
+   property as submitted instead of hard-failing, so the draft still saves for the organizer to
+   fix later. Non-draft callers still get a hard failure — there's nothing for them to fall back
+   to, since the raw value is one Recall.ai (or whatever consumes it) will reject anyway. */
 export async function resolveDynamicProperties(
   properties: Record<string, unknown> | undefined,
-  propDefs: ConversationType['properties']
+  propDefs: ConversationType['properties'],
+  allowDraft = false
 ): Promise<void> {
   if (!properties) return
   for (const prop of propDefs) {
     if (!prop.resolve || !(prop.name in properties)) continue
-    // eslint-disable-next-line no-param-reassign
-    properties[prop.name] = await resolvePropertyValue(prop.resolve, properties[prop.name])
+    try {
+      // eslint-disable-next-line no-param-reassign
+      properties[prop.name] = await resolvePropertyValue(prop.resolve, properties[prop.name])
+    } catch (err) {
+      if (!allowDraft) throw err
+    }
   }
 }
 
@@ -331,7 +342,7 @@ export default async function resolveConversationType(
   // Must run before validateProperties: a resolver can exist precisely to fix a value (e.g. a
   // short link standing in for the URL it redirects to) that would otherwise fail format
   // validation.
-  await resolveDynamicProperties(properties, conversationType.properties)
+  await resolveDynamicProperties(properties, conversationType.properties, allowDraft)
   validateProperties(properties, conversationType.properties, allowDraft)
   const resolvedProperties = resolvePropertyDefaults(properties, conversationType.properties)
   const features = resolveFeatures(requestedFeatures, conversationType.features)

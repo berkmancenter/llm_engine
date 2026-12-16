@@ -175,6 +175,30 @@ describe('resolveConversationType', () => {
         resolveConversationType({ properties: { requiredProp: 'https://brkmn.example.org/spring-report' } }, type)
       ).rejects.toMatchObject({ statusCode: httpStatus.BAD_REQUEST })
     })
+
+    test('leaves the value as submitted, rather than throwing, when a resolution failure happens under allowDraft', async () => {
+      jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+
+      const result = await resolveConversationType(
+        { properties: { requiredProp: 'https://brkmn.example.org/spring-report' } },
+        type,
+        true
+      )
+
+      expect(result.properties.requiredProp).toBe('https://brkmn.example.org/spring-report')
+    })
+
+    test('still resolves successfully under allowDraft when resolution succeeds', async () => {
+      jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/123456789')
+
+      const result = await resolveConversationType(
+        { properties: { requiredProp: 'https://brkmn.example.org/spring-report' } },
+        type,
+        true
+      )
+
+      expect(result.properties.requiredProp).toBe('https://zoom.us/j/123456789')
+    })
   })
 
   describe('property defaults', () => {
@@ -760,5 +784,14 @@ describe('resolveDynamicProperties', () => {
     await expect(resolveDynamicProperties(properties, propDefs)).rejects.toMatchObject({
       statusCode: httpStatus.BAD_REQUEST
     })
+  })
+
+  test('swallows a resolution failure and leaves the value as submitted when allowDraft is true', async () => {
+    jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+    const properties: Record<string, unknown> = { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+
+    await resolveDynamicProperties(properties, propDefs, true)
+
+    expect(properties.zoomMeetingUrl).toBe('https://brkmn.example.org/spring-report')
   })
 })
