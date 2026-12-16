@@ -100,8 +100,29 @@ describe('brkMnUrlShortener', () => {
       expect(brkMnUrlShortener.isShortLink('https://brkmn.example.org/spring-report')).toBe(false)
     })
 
+    test('false when apiUrl is set but apiToken is missing, agreeing with resolveShortLink on what "configured" means', () => {
+      config.brkMnUrlShortener.apiToken = undefined
+      expect(brkMnUrlShortener.isShortLink('https://brkmn.example.org/spring-report')).toBe(false)
+    })
+
     test('false for an unparseable url', () => {
       expect(brkMnUrlShortener.isShortLink('not a url')).toBe(false)
+    })
+  })
+
+  describe('hostname', () => {
+    test('returns the configured apiUrl’s hostname', () => {
+      expect(brkMnUrlShortener.hostname()).toBe('brkmn.example.org')
+    })
+
+    test('returns null when apiUrl is set but apiToken is missing', () => {
+      config.brkMnUrlShortener.apiToken = undefined
+      expect(brkMnUrlShortener.hostname()).toBeNull()
+    })
+
+    test('returns null when unconfigured', () => {
+      config.brkMnUrlShortener.apiUrl = undefined
+      expect(brkMnUrlShortener.hostname()).toBeNull()
     })
   })
 

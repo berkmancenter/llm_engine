@@ -11,16 +11,18 @@ interface BrkMnUrlListResponse {
   urls?: { to?: string }[]
 }
 
+const safeParseUrl = (value: string | undefined): URL | null => {
+  try {
+    return new URL(value ?? '')
+  } catch {
+    return null
+  }
+}
+
 /* short_url goes straight into an <a href> in the organizer email and into the Zoom chat, so a
    misconfigured or compromised brk.mn returning a non-https value (e.g. a javascript: URL) must
    not be passed through as if it were a safe link. */
-const isHttpsUrl = (value: string | undefined): value is string => {
-  try {
-    return new URL(value ?? '').protocol === 'https:'
-  } catch {
-    return false
-  }
-}
+const isHttpsUrl = (value: string | undefined): value is string => safeParseUrl(value)?.protocol === 'https:'
 
 /**
  * Creates a brk.mn short link for `url` under the custom code `shortened` (e.g. a conversation's
@@ -63,24 +65,20 @@ const createShortLink = async (url: string, shortened: string): Promise<string |
    createShortLink is served from this same apiUrl), so a short link is identified by hostname
    match against config rather than a hardcoded domain. Exported so callers that need to name the
    domain for a human or an LLM (see planner.service.ts's zoomLink extraction prompts) don't have
-   to re-derive it themselves — null when unconfigured. */
+   to re-derive it themselves — null when unconfigured. Requires apiToken too, not just apiUrl, so
+   this agrees with resolveShortLink on what "configured" means: a url on this host would
+   otherwise be reported as a short link that then unconditionally fails to resolve. */
 const hostname = (): string | null => {
-  try {
-    return new URL(config.brkMnUrlShortener.apiUrl ?? '').hostname
-  } catch {
-    return null
-  }
+  const { apiUrl, apiToken } = config.brkMnUrlShortener
+  if (!apiUrl || !apiToken) return null
+  return safeParseUrl(apiUrl)?.hostname ?? null
 }
 
 /** True when `url` is a brk.mn short link rather than a destination URL. */
 const isShortLink = (url: string): boolean => {
   const shortenerHost = hostname()
   if (!shortenerHost) return false
-  try {
-    return new URL(url).hostname === shortenerHost
-  } catch {
-    return false
-  }
+  return safeParseUrl(url)?.hostname === shortenerHost
 }
 
 /**
@@ -93,12 +91,7 @@ const resolveShortLink = async (url: string): Promise<string | null> => {
   const { apiUrl, apiToken } = config.brkMnUrlShortener
   if (!apiUrl || !apiToken) return null
 
-  let code: string
-  try {
-    code = new URL(url).pathname.replace(/^\/+/, '')
-  } catch {
-    return null
-  }
+  const code = safeParseUrl(url)?.pathname.replace(/^\/+/, '')
   if (!code) return null
 
   try {
