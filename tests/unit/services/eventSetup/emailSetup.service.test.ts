@@ -979,14 +979,17 @@ describe('emailSetup.service', () => {
 
     describe('a brk.mn short-link zoom link', () => {
       const originalApiUrl = config.brkMnUrlShortener.apiUrl
+      const originalApiToken = config.brkMnUrlShortener.apiToken
 
       beforeEach(() => {
         config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+        config.brkMnUrlShortener.apiToken = 'test-token'
       })
 
       afterEach(() => {
         jest.restoreAllMocks()
         config.brkMnUrlShortener.apiUrl = originalApiUrl
+        config.brkMnUrlShortener.apiToken = originalApiToken
       })
 
       it('is resolved to its destination and used as the conversation Zoom link', async () => {

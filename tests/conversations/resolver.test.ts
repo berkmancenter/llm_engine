@@ -143,6 +143,7 @@ describe('resolveConversationType', () => {
 
   describe('dynamic property resolution', () => {
     const originalApiUrl = config.brkMnUrlShortener.apiUrl
+    const originalApiToken = config.brkMnUrlShortener.apiToken
     const type: ConversationType = {
       ...baseType,
       properties: [{ name: 'requiredProp', required: true, type: 'string', resolve: 'shortLink' }]
@@ -150,11 +151,13 @@ describe('resolveConversationType', () => {
 
     beforeEach(() => {
       config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+      config.brkMnUrlShortener.apiToken = 'test-token'
     })
 
     afterEach(() => {
       jest.restoreAllMocks()
       config.brkMnUrlShortener.apiUrl = originalApiUrl
+      config.brkMnUrlShortener.apiToken = originalApiToken
     })
 
     test('resolves a `resolve`-declaring property before validating or templating it', async () => {
@@ -736,6 +739,7 @@ describe('resolveConversationType', () => {
 
 describe('resolveDynamicProperties', () => {
   const originalApiUrl = config.brkMnUrlShortener.apiUrl
+  const originalApiToken = config.brkMnUrlShortener.apiToken
   const propDefs: ConversationType['properties'] = [
     { name: 'zoomMeetingUrl', required: true, type: 'string', resolve: 'shortLink' },
     { name: 'botName', required: false, type: 'string' }
@@ -743,11 +747,13 @@ describe('resolveDynamicProperties', () => {
 
   beforeEach(() => {
     config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+    config.brkMnUrlShortener.apiToken = 'test-token'
   })
 
   afterEach(() => {
     jest.restoreAllMocks()
     config.brkMnUrlShortener.apiUrl = originalApiUrl
+    config.brkMnUrlShortener.apiToken = originalApiToken
   })
 
   test('is a no-op when properties is undefined', async () => {

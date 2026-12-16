@@ -6,14 +6,17 @@ import { resolveShortLink, resolvePropertyValue } from '../../../src/conversatio
 
 describe('resolveShortLink()', () => {
   const originalApiUrl = config.brkMnUrlShortener.apiUrl
+  const originalApiToken = config.brkMnUrlShortener.apiToken
 
   beforeEach(() => {
     config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+    config.brkMnUrlShortener.apiToken = 'test-token'
   })
 
   afterEach(() => {
     jest.restoreAllMocks()
     config.brkMnUrlShortener.apiUrl = originalApiUrl
+    config.brkMnUrlShortener.apiToken = originalApiToken
   })
 
   it('passes a non-short-link value through unchanged', async () => {

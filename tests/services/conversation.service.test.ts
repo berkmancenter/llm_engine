@@ -1213,15 +1213,22 @@ describe('Conversation service methods', () => {
     describe('shortening', () => {
       const originalApiUrl = config.brkMnUrlShortener.apiUrl
       const originalApiToken = config.brkMnUrlShortener.apiToken
+      const originalDefaultCodePrefix = config.brkMnUrlShortener.codePrefix
 
       beforeEach(() => {
         config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
         config.brkMnUrlShortener.apiToken = 'test-token'
+        // Pinned rather than left to the environment's own .env: these tests assert the
+        // no-prefix code shape specifically (see the dedicated 'with a code prefix configured'
+        // tests below for that behavior), so they must not depend on whatever
+        // BRKMN_URL_SHORTENER_CODE_PREFIX a local .env happens to set.
+        config.brkMnUrlShortener.codePrefix = undefined
       })
 
       afterEach(() => {
         config.brkMnUrlShortener.apiUrl = originalApiUrl
         config.brkMnUrlShortener.apiToken = originalApiToken
+        config.brkMnUrlShortener.codePrefix = originalDefaultCodePrefix
       })
 
       test('shortens moderator under <slug>-<key>-<security suffix>; participant drops the key but keeps the suffix', async () => {
@@ -2356,10 +2363,15 @@ describe('Conversation service methods', () => {
       describe('shortening', () => {
         const originalApiUrl = config.brkMnUrlShortener.apiUrl
         const originalApiToken = config.brkMnUrlShortener.apiToken
+        const originalCodePrefix = config.brkMnUrlShortener.codePrefix
 
         beforeEach(() => {
           config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
           config.brkMnUrlShortener.apiToken = 'test-token'
+          // Pinned rather than left to the environment's own .env: these tests assert the
+          // no-prefix code shape, so they must not depend on whatever
+          // BRKMN_URL_SHORTENER_CODE_PREFIX a local .env happens to set.
+          config.brkMnUrlShortener.codePrefix = undefined
           jest
             .spyOn(brkMnUrlShortener, 'createShortLink')
             .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
@@ -2368,6 +2380,7 @@ describe('Conversation service methods', () => {
         afterEach(() => {
           config.brkMnUrlShortener.apiUrl = originalApiUrl
           config.brkMnUrlShortener.apiToken = originalApiToken
+          config.brkMnUrlShortener.codePrefix = originalCodePrefix
         })
 
         test('reuses a previously-shortened link on an unrelated update, without calling the shortener again', async () => {

@@ -33,12 +33,16 @@ function invite(overrides: Partial<ParsedInvite> = {}): ParsedInvite {
   }
 }
 
-// Pinned explicitly so these assertions don't depend on an ambient env var — the system prompt's
-// {shortLinkGuidance} variable is derived from this at call time (see planner.service.ts).
+// Pinned explicitly so these assertions don't depend on ambient env vars — the system prompt's
+// {shortLinkGuidance} variable is derived from both of these at call time (see
+// planner.service.ts and brkMnUrlShortener.service.ts's hostname(), which requires apiToken too).
 const originalBrkMnApiUrl = config.brkMnUrlShortener.apiUrl
+const originalBrkMnApiToken = config.brkMnUrlShortener.apiToken
 config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+config.brkMnUrlShortener.apiToken = 'test-token'
 afterAll(() => {
   config.brkMnUrlShortener.apiUrl = originalBrkMnApiUrl
+  config.brkMnUrlShortener.apiToken = originalBrkMnApiToken
 })
 const SHORT_LINK_GUIDANCE =
   ' A `https://brkmn.example.org/...` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one. Keep the scheme (https://) in zoomLink, same as any other URL.'
