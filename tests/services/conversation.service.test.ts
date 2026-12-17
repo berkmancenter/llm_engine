@@ -2835,6 +2835,23 @@ describe('Conversation service methods', () => {
       expect(scheduleSpy).not.toHaveBeenCalled()
     })
 
+    /* Regression test for the second bug: clearing scheduledTime via update left the already-
+       scheduled starting-soon job armed forever, since scheduleConversationStartingSoon (which
+       does the cancelling) was never called once conversationDoc.scheduledTime became falsy. */
+    test('clearing scheduledTime via update cancels the already-scheduled starting-soon reminder', async () => {
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+      // conversation (the outer beforeEach's fixture) already scheduled a reminder at creation —
+      // clear that before isolating the assertions to this update call.
+      cancelSpy.mockClear()
+      scheduleSpy.mockClear()
+
+      await conversationService.updateConversation({ id: conversation._id.toString(), scheduledTime: null }, registeredUser)
+
+      expect(cancelSpy).toHaveBeenCalledWith(conversation._id)
+      expect(scheduleSpy).not.toHaveBeenCalled()
+    })
+
     describe('preEvent window scheduling', () => {
       let preEventConversation
 

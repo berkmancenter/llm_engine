@@ -881,9 +881,15 @@ const updateConversation = async (conversationBody, user) => {
   }
   // Unlike scheduleConversationPreEventWindow, the starting-soon job handler already covers
   // drafts (see jobs/handlers/conversation.ts), so finishing a draft never needs a reschedule —
-  // only an actual scheduledTime edit does. preEventMinutes is unrelated to this reminder.
-  if (restBody.scheduledTime !== undefined && conversationDoc!.scheduledTime) {
-    await scheduleConversationStartingSoon(conversationDoc!)
+  // only an actual scheduledTime edit does. Cancel outright when it was cleared rather than
+  // calling scheduleConversationStartingSoon: that function would just skip rescheduling
+  // (nothing to schedule), leaving the stale job from before the clear still armed.
+  if (restBody.scheduledTime !== undefined) {
+    if (conversationDoc!.scheduledTime) {
+      await scheduleConversationStartingSoon(conversationDoc!)
+    } else {
+      await schedule.cancelConversationStartingSoon(conversationDoc!._id)
+    }
   }
   if (restBody.scheduledEndTime !== undefined && conversationDoc!.scheduledEndTime) {
     await scheduleConversationEndingSoon(conversationDoc!)
