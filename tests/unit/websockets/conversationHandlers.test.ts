@@ -231,6 +231,30 @@ describe('conversation:join live presence', () => {
     )
     expect(reply.participants).toHaveLength(2)
   })
+
+  it('implicitly leaves the previous conversation when the same socket joins a different one without an explicit leave', async () => {
+    const otherConversation = await Conversation.create({
+      name: 'Other presence room',
+      owner: userOne._id,
+      topic: conversation.topic,
+      enableDMs: [],
+      enableAgents: false
+    })
+    const { handlers, socket } = registerWithFakeSocket()
+
+    await joinAndWaitForCallback(handlers['conversation:join'], { conversationId: conversation._id, user })
+    broadcastParticipantJoinedSpy.mockClear()
+    socket.leave.mockClear()
+
+    await joinAndWaitForCallback(handlers['conversation:join'], { conversationId: otherConversation._id, user })
+
+    expect(socket.leave).toHaveBeenCalledWith(getRoomId(conversation._id.toString()))
+    expect(socket.leave).toHaveBeenCalledWith(getAdminRoomId(conversation._id.toString()))
+    expect(broadcastParticipantLeftSpy).toHaveBeenCalledWith(conversation._id.toString(), {
+      id: userOne._id.toString()
+    })
+    expect(socket.data.conversationId).toBe(otherConversation._id.toString())
+  })
 })
 
 /* Identity comes from socket.data, stamped by joinConversation above on a real (non-observer)

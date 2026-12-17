@@ -128,6 +128,13 @@ export default (io, socket) => {
   const joinConversation = catchAsync(async (data, callback) => {
     const startedAt = Date.now()
     const observer = data.observer === true
+    // Implicit leave: a client switching conversations on the same socket without an
+    // intervening conversation:leave would otherwise leave a stale entry in the old
+    // conversation's roster forever (its own disconnect, whenever that eventually happens,
+    // only ever cleans up whatever conversationId is stamped *then* — this one, not the old one).
+    if (socket.data.conversationId && socket.data.conversationId !== data.conversationId.toString()) {
+      leaveCurrentPresence()
+    }
     const conversation = await conversationService.joinConversation(data.conversationId.toString(), data.user, {
       observer
     })
