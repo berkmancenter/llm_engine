@@ -730,6 +730,14 @@ describe('conversation handler tests', () => {
         periodicScheduleSpy = jest.spyOn(schedule, 'periodicAgent').mockReset().mockResolvedValue(undefined)
       })
 
+      // 'one agent failing to start...' below spies on agentDispatcher.dispatch directly (not via
+      // beforeEach, since it's the only test here that needs it stubbed) — restore it after every
+      // test in this block so an un-restored stub never leaks into later describe blocks in this
+      // file, which otherwise silently never reach agentDispatcher.dispatch's real body.
+      afterEach(() => {
+        jest.restoreAllMocks()
+      })
+
       async function attachTypedAgent(agentType: string) {
         await Conversation.findByIdAndUpdate(conversation._id, { preEventMinutes: 15 })
         const agent = new Agent({ agentType, conversation: conversation._id, active: false })
@@ -824,6 +832,95 @@ describe('conversation handler tests', () => {
       await JobHandlers.conversationEndingSoon({ attrs: { data: { conversationId: conversation._id } } })
 
       expect(broadcastSpy).toHaveBeenCalledWith(expect.objectContaining({ _id: conversation._id }))
+    })
+  })
+
+  describe('conversationStartingSoon', () => {
+    let scheduleSpy: jest.SpyInstance
+
+    const dispatchTestAgentType = {
+      start: jest.fn(),
+      stop: jest.fn(),
+      evaluate: jest.fn(),
+      onConversationEvent: jest.fn().mockResolvedValue([]),
+      capabilities: () => ({ read: [{ type: 'ownConversation' as const }], write: [{ type: 'ownConversation' as const }] }),
+      name: 'Test dispatch agent',
+      description: 'A test agent',
+      maxTokens: 2000,
+      defaultTriggers: undefined,
+      priority: 10,
+      llmTemplateVars: {},
+      defaultLLMTemplates: {},
+      defaultLLMPlatform,
+      defaultLLMModel
+    }
+
+    beforeAll(() => {
+      setAgentTypes({ testDispatchAgent: dispatchTestAgentType })
+    })
+
+    afterAll(() => {
+      setAgentTypes(defaultAgentTypes)
+    })
+
+    beforeEach(() => {
+      scheduleSpy = jest.spyOn(schedule, 'conversationEvent').mockResolvedValue(undefined)
+    })
+
+    // Unlike openConversationWindow (which activates pregame-eligible agents before dispatching),
+    // this handler doesn't activate anything — agentDispatcher.dispatch only ever matches already
+    // active agents, so the test agent must start active, same as the real admin agent always is.
+    async function attachAgent() {
+      const agent = new Agent({ agentType: 'testDispatchAgent', conversation: conversation._id, active: true })
+      await agent.save()
+      await Conversation.findByIdAndUpdate(conversation._id, { $push: { agents: agent._id } })
+      return agent
+    }
+
+    test('dispatches to a matching agent, with topicId correctly derived from the conversation’s (unpopulated) topic field', async () => {
+      const agent = await attachAgent()
+
+      await JobHandlers.conversationStartingSoon({ attrs: { data: { conversationId: conversation._id } } })
+
+      expect(scheduleSpy).toHaveBeenCalledWith({
+        agentId: agent._id.toString(),
+        event: {
+          type: 'conversationStartingSoon',
+          conversationId: conversation._id.toString(),
+          topicId: publicTopic._id.toString()
+        }
+      })
+    })
+
+    // The whole point of this reminder is to nudge an organizer who still has something
+    // missing (e.g. no zoom link, no resources) right before the event is due to start.
+    test('dispatches even for a draft conversation', async () => {
+      const agent = await attachAgent()
+      await Conversation.findByIdAndUpdate(conversation._id, { draft: true })
+
+      await JobHandlers.conversationStartingSoon({ attrs: { data: { conversationId: conversation._id } } })
+
+      expect(scheduleSpy).toHaveBeenCalledWith({
+        agentId: agent._id.toString(),
+        event: expect.objectContaining({ type: 'conversationStartingSoon' })
+      })
+    })
+
+    test('should skip if conversation is already active', async () => {
+      await attachAgent()
+      await Conversation.findByIdAndUpdate(conversation._id, { active: true })
+
+      await JobHandlers.conversationStartingSoon({ attrs: { data: { conversationId: conversation._id } } })
+
+      expect(scheduleSpy).not.toHaveBeenCalled()
+    })
+
+    test('should not throw if conversation not found', async () => {
+      const fakeId = '000000000000000000000000'
+      await expect(
+        JobHandlers.conversationStartingSoon({ attrs: { data: { conversationId: fakeId } } })
+      ).resolves.not.toThrow()
+      expect(scheduleSpy).not.toHaveBeenCalled()
     })
   })
 })

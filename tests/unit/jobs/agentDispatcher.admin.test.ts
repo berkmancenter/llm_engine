@@ -85,6 +85,82 @@ describe('agentDispatcher routes conversationCreated to admin via its real capab
   })
 })
 
+describe('agentDispatcher routes conversationStartingSoon to admin via its real capabilities', () => {
+  let adminAgent
+  let scheduleSpy: jest.SpyInstance
+
+  beforeEach(async () => {
+    await insertUsers([registeredUser])
+    await insertTopics([publicTopic, privateTopic])
+
+    const adminConversation = new Conversation({
+      name: 'Admin',
+      owner: registeredUser._id,
+      agents: [],
+      messages: []
+    })
+    await adminConversation.save()
+
+    adminAgent = new Agent({
+      agentType: 'admin',
+      conversation: adminConversation._id,
+      active: true
+    })
+    await adminAgent.save()
+
+    scheduleSpy = jest.spyOn(schedule, 'conversationEvent').mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('notifies admin for a scheduled event on a PUBLIC topic', async () => {
+    await agentDispatcher.dispatch(
+      { type: 'conversationStartingSoon', conversationId: 'starting-soon-conv-id', topicId: publicTopic._id.toString() },
+      { type: 'conversation', id: 'starting-soon-conv-id', topicId: publicTopic._id.toString() }
+    )
+
+    expect(scheduleSpy).toHaveBeenCalledWith({
+      agentId: adminAgent._id.toString(),
+      event: {
+        type: 'conversationStartingSoon',
+        conversationId: 'starting-soon-conv-id',
+        topicId: publicTopic._id.toString()
+      }
+    })
+  })
+
+  // Same allTopics grant as conversationCreated, not allPublicTopics like conversationStopped:
+  // admin needs visibility into a private event's organizer nudge too, same reasoning as the
+  // creation notice (see capabilities.ts) — and the dispatch here doesn't even populate
+  // topicIsPrivate (see jobs/handlers/conversation.ts), so only allTopics could route this at all.
+  it('notifies admin for a scheduled event on a PRIVATE topic too', async () => {
+    await agentDispatcher.dispatch(
+      { type: 'conversationStartingSoon', conversationId: 'starting-soon-conv-id', topicId: privateTopic._id.toString() },
+      { type: 'conversation', id: 'starting-soon-conv-id', topicId: privateTopic._id.toString() }
+    )
+
+    expect(scheduleSpy).toHaveBeenCalledWith({
+      agentId: adminAgent._id.toString(),
+      event: {
+        type: 'conversationStartingSoon',
+        conversationId: 'starting-soon-conv-id',
+        topicId: privateTopic._id.toString()
+      }
+    })
+  })
+
+  it('does NOT notify admin for an unrelated event type', async () => {
+    await agentDispatcher.dispatch(
+      { type: 'participantJoined', conversationId: 'other-conv-id', userId: 'user-1', name: 'Alex' },
+      { type: 'conversation', id: 'other-conv-id', topicId: 'topic-1', topicIsPrivate: false }
+    )
+
+    expect(scheduleSpy).not.toHaveBeenCalled()
+  })
+})
+
 describe('agentDispatcher routes conversationStopped to admin for PUBLIC topics only', () => {
   let adminAgent
   let scheduleSpy: jest.SpyInstance

@@ -75,6 +75,9 @@ const defineJob = {
   conversationEndingSoon: async () => {
     await agenda.define('conversationEndingSoon', JobHandlers.conversationEndingSoon)
   },
+  conversationStartingSoon: async () => {
+    await agenda.define('conversationStartingSoon', JobHandlers.conversationStartingSoon)
+  },
   pollExpired: async () => {
     await agenda.define('poll expired', JobHandlers.pollExpired)
   },

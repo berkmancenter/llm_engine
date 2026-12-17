@@ -22,6 +22,7 @@ export async function startJobs() {
     await defineJob.conversationWindowCountdown()
     await defineJob.adapterPreStart()
     await defineJob.conversationEndingSoon()
+    await defineJob.conversationStartingSoon()
     await defineJob.summarizePdf()
     await defineJob.generateConceptGraph()
     await defineJob.conversationEvent()

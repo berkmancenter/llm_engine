@@ -201,6 +201,35 @@ const conversationEndingSoon = async (job) => {
   }
 }
 
+/* Independent of openConversationWindow/conversationWindowCountdown above: those only exist when
+   the pregame feature is enabled (default off) and default to a 15-minute lead time. This fires
+   once, unconditionally, for any scheduled conversation — see scheduleConversationStartingSoon in
+   conversation.service/index.ts. Deliberately not gated on conversation.draft: an incomplete
+   draft about to start is exactly the case this reminder exists for (see admin/agent.ts, which
+   reuses the same missing-requirements messaging as conversationCreated). */
+const conversationStartingSoon = async (job) => {
+  const { conversationId } = job.attrs.data
+  try {
+    const conversation = await Conversation.findOne({ _id: conversationId }).select('active topic')
+    if (!conversation) {
+      logger.warn(`Conversation starting soon: conversation ${conversationId} not found`)
+      return
+    }
+    if (conversation.active) {
+      logger.debug(`Conversation starting soon: conversation ${conversationId} already active, skipping`)
+      return
+    }
+    const conversationIdStr = conversation._id.toString()
+    const topicId = conversation.topic?._id?.toString() ?? conversation.topic?.toString()
+    await agentDispatcher.dispatch(
+      { type: 'conversationStartingSoon', conversationId: conversationIdStr, topicId },
+      { type: 'conversation', id: conversationIdStr, topicId }
+    )
+  } catch (err) {
+    logger.error(`Conversation starting soon failed for conversation ${conversationId}`, err)
+  }
+}
+
 const autoStopConversation = async (job) => {
   const { conversationId } = job.attrs.data
   try {
@@ -262,6 +291,7 @@ const conversationHandlers = {
   autoStartConversation,
   autoStopConversation,
   conversationEndingSoon,
+  conversationStartingSoon,
   openConversationWindow,
   preStartAdapter,
   conversationWindowCountdown

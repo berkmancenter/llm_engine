@@ -24,6 +24,7 @@ const JobHandlers = {
   autoStartConversation: conversationHandlers.autoStartConversation,
   autoStopConversation: conversationHandlers.autoStopConversation,
   conversationEndingSoon: conversationHandlers.conversationEndingSoon,
+  conversationStartingSoon: conversationHandlers.conversationStartingSoon,
   openConversationWindow: conversationHandlers.openConversationWindow,
   preStartAdapter: conversationHandlers.preStartAdapter,
   conversationWindowCountdown: conversationHandlers.conversationWindowCountdown,
