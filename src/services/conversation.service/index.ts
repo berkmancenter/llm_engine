@@ -19,7 +19,7 @@ import adapterTypes from '../../adapters/index.js'
 import platformRegistry from '../../platforms/index.js'
 import { EventLink } from '../../platforms/types.js'
 import brkMnUrlShortener from '../urlShorteners/brkMnUrlShortener.service.js'
-import resolveConversationType, { resolveFeatures } from '../../conversations/resolver.js'
+import resolveConversationType, { resolveFeatures, resolveDynamicProperties } from '../../conversations/resolver.js'
 import isPreEventWindowOpen from './preEventWindow.js'
 import { supportedModels } from '../../agents/helpers/getEmbeddings.js'
 import transcript from '../../agents/helpers/transcript.js'
@@ -150,6 +150,7 @@ async function buildEventLinksForConversation(conversation): Promise<Record<stri
   }
   return Object.keys(result).length > 0 ? result : undefined
 }
+
 /* A Draft conversation can no longer be edited once its scheduled start time is imminent;
    past this point the owner should create a new event rather than editing this one. */
 const draftEditLockoutMs = 6 * 60 * 1000 // 6 minutes
@@ -448,7 +449,7 @@ const createConversationFromType = async (params, user, { allowDraft = false } =
     throw new ApiError(httpStatus.NOT_FOUND, `Invalid platform(s): ${invalidPlatforms.join(', ')}`)
   }
 
-  const resolved = resolveConversationType(params, conversationType, allowDraft)
+  const resolved = await resolveConversationType(params, conversationType, allowDraft)
   return createConversation({ ...params, conversationType: type, ...resolved, ...resolved.conversationFields }, user, {
     allowDraft
   })
@@ -519,6 +520,11 @@ const updateConversation = async (conversationBody, user) => {
   const oldResources = incomingResources !== undefined ? [...conversationDoc.resources] : null
   const oldFeatures = incomingFeatures !== undefined ? conversationDoc.features : undefined
 
+  await resolveDynamicProperties(
+    incomingProperties,
+    getConversationType(type ?? conversationDoc.conversationType ?? '')?.properties ?? []
+  )
+
   /* updateDocument sets doc[key] = body[key] directly, so passing properties through
      would overwrite all existing keys with only what the caller sent. We merge manually
      so only the changed keys are affected. */
@@ -580,6 +586,14 @@ const updateConversation = async (conversationBody, user) => {
            not explicitly false. */
         const enabledFeatureNames = new Set(incomingFeatures.filter((f) => f.enabled !== false).map((f) => f.name))
 
+        /* Resolved once, explicitly, rather than left to each resolveConversationType call below
+           independently re-running it as its own first step: both calls below share this same
+           conversationDoc.properties reference, so once resolution has mutated it in place here,
+           their own internal resolution pass is a guaranteed no-op. Mutates in place, so it must
+           be followed by markModified before the eventual save() — Mongoose won't detect a
+           change inside a Mixed field otherwise. */
+        await resolveDynamicProperties(conversationDoc.properties, convType.properties)
+
         /* Resolved once from the new feature set, the same way createConversationFromType
            resolves at creation, so a property bound onto the conversation (e.g. pregame's
            preEventMinutes) is applied here too rather than only when creating agents from
@@ -587,13 +601,15 @@ const updateConversation = async (conversationBody, user) => {
            binding whose feature was just disabled gets cleared instead of left stale — leaving
            it stale would make isPreEventWindowOpen keep reporting a window long after the
            feature (and its agent) were removed. */
-        const resolved = resolveConversationType(
+        const resolved = await resolveConversationType(
           { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: incomingFeatures },
           convType
         )
-        const previousFields = resolveConversationType(
-          { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: oldFeatures ?? [] },
-          convType
+        const previousFields = (
+          await resolveConversationType(
+            { platforms: conversationDoc.platforms, properties: conversationDoc.properties, features: oldFeatures ?? [] },
+            convType
+          )
         ).conversationFields
         for (const key of Object.keys(previousFields)) {
           if (!(key in resolved.conversationFields)) {
@@ -653,7 +669,7 @@ const updateConversation = async (conversationBody, user) => {
       // conversationDoc.conversationType is always set for a persisted conversation
       const convType = conversationDoc.conversationType ? getConversationType(conversationDoc.conversationType) : null
       if (convType) {
-        const resolved = resolveConversationType(
+        const resolved = await resolveConversationType(
           {
             platforms: incomingPlatforms,
             properties: conversationDoc.properties,
@@ -661,6 +677,10 @@ const updateConversation = async (conversationBody, user) => {
           },
           convType
         )
+        // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+        // short link resolved to its destination) — Mongoose won't detect that on its own inside
+        // a Mixed field.
+        conversationDoc.markModified('properties')
         for (const adapterProps of resolved.adapters) {
           const adapter = await adapterService.createAdapter(adapterProps, conversationDoc)
           conversationDoc.adapters.push(adapter)
@@ -723,7 +743,7 @@ const updateConversation = async (conversationBody, user) => {
     /* Fall back to the conversation's existing features if none were sent with this
        request. Without this, a type-only update would drop all feature-gated agents. */
     const previousFeatures = conversationDoc.features ?? []
-    const resolved = resolveConversationType(
+    const resolved = await resolveConversationType(
       {
         platforms: effectivePlatforms,
         properties: conversationDoc.properties,
@@ -731,6 +751,10 @@ const updateConversation = async (conversationBody, user) => {
       },
       conversationType
     )
+    // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+    // short link resolved to its destination) — Mongoose won't detect that on its own inside a
+    // Mixed field.
+    conversationDoc.markModified('properties')
     // Entries the new type doesn't define are kept, so switching back restores those choices
     conversationDoc.features = [
       ...resolved.features,
@@ -773,7 +797,7 @@ const updateConversation = async (conversationBody, user) => {
      check makes this a no-op on every update that doesn't need it. */
   const conversationType = conversationDoc!.conversationType ? getConversationType(conversationDoc!.conversationType) : null
   if (conversationType && satisfiesTypeProperties(conversationDoc!)) {
-    const resolved = resolveConversationType(
+    const resolved = await resolveConversationType(
       {
         platforms: conversationDoc!.platforms,
         properties: conversationDoc!.properties,
@@ -781,6 +805,10 @@ const updateConversation = async (conversationBody, user) => {
       },
       conversationType
     )
+    // resolveConversationType may have rewritten conversationDoc.properties in place (e.g. a
+    // short link resolved to its destination) — Mongoose won't detect that on its own inside a
+    // Mixed field.
+    conversationDoc!.markModified('properties')
     for (const adapterProps of resolved.adapters) {
       const adapterType = (adapterProps as { type?: string }).type
       const exists = await Adapter.findOne({ conversation: conversationDoc!._id, type: adapterType })

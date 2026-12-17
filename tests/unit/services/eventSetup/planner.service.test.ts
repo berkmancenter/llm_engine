@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals'
 import { ParsedInvite } from '../../../../src/types/index.types.js'
+import config from '../../../../src/config/config.js'
 
 /* The model call is the only external dependency here, so it is the only thing mocked.
    getModelChat is mocked too, purely so constructing the chat client never needs real
@@ -31,6 +32,20 @@ function invite(overrides: Partial<ParsedInvite> = {}): ParsedInvite {
     ...overrides
   }
 }
+
+// Pinned explicitly so these assertions don't depend on ambient env vars — the system prompt's
+// {shortLinkGuidance} variable is derived from both of these at call time (see
+// planner.service.ts and brkMnUrlShortener.service.ts's hostname(), which requires apiToken too).
+const originalBrkMnApiUrl = config.brkMnUrlShortener.apiUrl
+const originalBrkMnApiToken = config.brkMnUrlShortener.apiToken
+config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+config.brkMnUrlShortener.apiToken = 'test-token'
+afterAll(() => {
+  config.brkMnUrlShortener.apiUrl = originalBrkMnApiUrl
+  config.brkMnUrlShortener.apiToken = originalBrkMnApiToken
+})
+const SHORT_LINK_GUIDANCE =
+  ' A `https://brkmn.example.org/...` short link counts too — it may redirect to a Zoom meeting, so treat it as a zoomLink candidate exactly like a literal zoom.us URL rather than discarding it for not looking like one. Keep the scheme (https://) in zoomLink, same as any other URL.'
 
 describe('planConversationFromInvite', () => {
   beforeEach(() => {
@@ -104,7 +119,8 @@ describe('planConversationFromInvite', () => {
         summary: 'BKCircle: Jane Presents',
         description: 'A talk on AI',
         location: 'Room 101',
-        body: 'See you there, bring your own laptop.'
+        body: 'See you there, bring your own laptop.',
+        shortLinkGuidance: SHORT_LINK_GUIDANCE
       },
       [],
       ExtractedFieldsSchema
@@ -120,7 +136,13 @@ describe('planConversationFromInvite', () => {
       expect.anything(),
       expect.any(String),
       expect.any(String),
-      { summary: 'Team Sync: standup', description: '(none)', location: '(none)', body: '(none)' },
+      {
+        summary: 'Team Sync: standup',
+        description: '(none)',
+        location: '(none)',
+        body: '(none)',
+        shortLinkGuidance: SHORT_LINK_GUIDANCE
+      },
       [],
       ExtractedFieldsSchema
     )
@@ -233,7 +255,7 @@ describe('planConversationFromEmail', () => {
       expect.anything(),
       expect.any(String),
       expect.any(String),
-      { subject: 'Zoom call', body: 'Here is the link: https://zoom.us/j/123' },
+      { subject: 'Zoom call', body: 'Here is the link: https://zoom.us/j/123', shortLinkGuidance: SHORT_LINK_GUIDANCE },
       [],
       ExtractedFieldsSchema
     )
@@ -248,7 +270,7 @@ describe('planConversationFromEmail', () => {
       expect.anything(),
       expect.any(String),
       expect.any(String),
-      { subject: '(none)', body: '(none)' },
+      { subject: '(none)', body: '(none)', shortLinkGuidance: SHORT_LINK_GUIDANCE },
       [],
       ExtractedFieldsSchema
     )
@@ -269,5 +291,26 @@ describe('planConversationFromEmail', () => {
     const result = await planConversationFromEmail({ subject: 'Zoom call', body: 'link' })
 
     expect(result).toEqual({})
+  })
+
+  it('omits shortLinkGuidance when no shortener is configured', async () => {
+    mockGetChatPromptResponse.mockResolvedValue({})
+    const original = config.brkMnUrlShortener.apiUrl
+    config.brkMnUrlShortener.apiUrl = undefined
+
+    try {
+      await planConversationFromEmail({ subject: 'Zoom call', body: 'link' })
+    } finally {
+      config.brkMnUrlShortener.apiUrl = original
+    }
+
+    expect(mockGetChatPromptResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.any(String),
+      { subject: 'Zoom call', body: 'link', shortLinkGuidance: '' },
+      [],
+      ExtractedFieldsSchema
+    )
   })
 })

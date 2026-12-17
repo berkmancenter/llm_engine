@@ -27,7 +27,8 @@ const eventAssistant: ConversationType = {
       description: 'The zoom meeting link for transcription purposes',
       required: true,
       type: 'string',
-      format: 'zoomUrl'
+      format: 'zoomUrl',
+      resolve: 'shortLink'
     },
     {
       name: 'botName',

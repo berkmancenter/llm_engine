@@ -19,6 +19,7 @@ import { ExtractedFields } from './eventFieldsSchema.js'
 import missingRequirements from './missingRequirements.js'
 import { getConversationType } from '../../conversations/index.js'
 import { isZoomUrl } from '../../conversations/propertyFormats.js'
+import { resolveShortLink } from '../../conversations/propertyResolvers.js'
 import { ConversationType, InboundInvite, InboundEmail } from '../../types/index.types.js'
 
 /**
@@ -425,6 +426,19 @@ export const createConversationFromEmail = async (inboundEmail: InboundEmail) =>
       logger.info(`Email webhook: no Zoom link found in email from ${fromAddress}; nothing created`)
       await emailService.sendOnDemandEventFailedEmail(organizer.email, 'noZoomLink')
       return null
+    }
+    // A short link isn't a zoom.us hostname itself, but it may redirect to one. Resolved here
+    // (reusing propertyResolvers.ts's resolver, the same one createConversationFromType's own
+    // `resolve: 'shortLink'` step uses — see eventAssistant.ts) rather than left to that step:
+    // the dedup lookup just below matches against the stored (already resolved) zoomMeetingUrl,
+    // so the short link has to become its destination before that comparison, not after. A
+    // non-short-link value, or a short link that fails to resolve, passes through unchanged
+    // (resolveShortLink throws on the latter; caught here rather than propagating, so it falls
+    // through to the invalidZoomLink check below like any other non-Zoom URL).
+    try {
+      extracted.zoomLink = (await resolveShortLink(extracted.zoomLink)) as string
+    } catch {
+      // Unresolved short link — falls through to the invalidZoomLink check below.
     }
     if (!isZoomUrl(extracted.zoomLink)) {
       logger.info(`Email webhook: "${extracted.zoomLink}" from ${fromAddress} is not a valid Zoom link`)

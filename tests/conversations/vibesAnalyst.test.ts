@@ -9,9 +9,9 @@ describe('vibesAnalyst conversation type', () => {
     expect(type?.agents?.map((agent) => agent.name)).toEqual(['vibesAnalyst'])
   })
 
-  it('resolves Slack properties into the adapter config', () => {
+  it('resolves Slack properties into the adapter config', async () => {
     const type = getConversationType('vibesAnalyst')!
-    const result = resolveConversationType(
+    const result = await resolveConversationType(
       {
         platforms: ['slack'],
         properties: {

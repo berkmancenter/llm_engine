@@ -368,6 +368,74 @@ describe('Conversation service methods', () => {
         })
       })
 
+      describe('a brk.mn short-link zoomMeetingUrl', () => {
+        const originalApiUrl = config.brkMnUrlShortener.apiUrl
+        const originalApiToken = config.brkMnUrlShortener.apiToken
+
+        beforeEach(() => {
+          config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+          config.brkMnUrlShortener.apiToken = 'test-token'
+        })
+
+        afterEach(() => {
+          jest.restoreAllMocks()
+          config.brkMnUrlShortener.apiUrl = originalApiUrl
+          config.brkMnUrlShortener.apiToken = originalApiToken
+        })
+
+        test('is resolved to its destination before being saved as the adapter meetingUrl', async () => {
+          const resolveSpy = jest
+            .spyOn(brkMnUrlShortener, 'resolveShortLink')
+            .mockResolvedValue('https://zoom.us/j/123456789?pwd=12345')
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+          }
+
+          const conversation = await conversationService.createConversationFromType(params, registeredUser)
+
+          expect(resolveSpy).toHaveBeenCalledWith('https://brkmn.example.org/spring-report')
+          const adapters = await Adapter.find({ conversation: conversation._id })
+          expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/123456789?pwd=12345')
+        })
+
+        test('throws rather than saving the short link when resolution fails', async () => {
+          jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' }
+          }
+
+          await expect(conversationService.createConversationFromType(params, registeredUser)).rejects.toMatchObject({
+            statusCode: httpStatus.BAD_REQUEST
+          })
+          expect(await Conversation.findOne({ name: 'Test Event Assistant' })).toBeNull()
+        })
+
+        test('a plain zoom.us URL is left untouched and never triggers a resolve lookup', async () => {
+          const resolveSpy = jest.spyOn(brkMnUrlShortener, 'resolveShortLink')
+          const params = {
+            type: 'eventAssistant',
+            name: 'Test Event Assistant',
+            platforms: ['zoom'],
+            topicId: topicOne._id.toString(),
+            properties: { zoomMeetingUrl: 'https://zoom.us/j/123456789?pwd=12345' }
+          }
+
+          const conversation = await conversationService.createConversationFromType(params, registeredUser)
+
+          expect(resolveSpy).not.toHaveBeenCalled()
+          const adapters = await Adapter.find({ conversation: conversation._id })
+          expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/123456789?pwd=12345')
+        })
+      })
+
       test('should use default adapter config when specified platform is not in adapter mapping', async () => {
         const params = {
           type: 'eventAssistant',
@@ -1145,15 +1213,22 @@ describe('Conversation service methods', () => {
     describe('shortening', () => {
       const originalApiUrl = config.brkMnUrlShortener.apiUrl
       const originalApiToken = config.brkMnUrlShortener.apiToken
+      const originalDefaultCodePrefix = config.brkMnUrlShortener.codePrefix
 
       beforeEach(() => {
         config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
         config.brkMnUrlShortener.apiToken = 'test-token'
+        // Pinned rather than left to the environment's own .env: these tests assert the
+        // no-prefix code shape specifically (see the dedicated 'with a code prefix configured'
+        // tests below for that behavior), so they must not depend on whatever
+        // BRKMN_URL_SHORTENER_CODE_PREFIX a local .env happens to set.
+        config.brkMnUrlShortener.codePrefix = undefined
       })
 
       afterEach(() => {
         config.brkMnUrlShortener.apiUrl = originalApiUrl
         config.brkMnUrlShortener.apiToken = originalApiToken
+        config.brkMnUrlShortener.codePrefix = originalDefaultCodePrefix
       })
 
       test('shortens moderator under <slug>-<key>-<security suffix>; participant drops the key but keeps the suffix', async () => {
@@ -2135,6 +2210,76 @@ describe('Conversation service methods', () => {
       expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/999999999')
     })
 
+    describe('updating the Zoom meeting URL to a brk.mn short link', () => {
+      const originalApiUrl = config.brkMnUrlShortener.apiUrl
+      const originalApiToken = config.brkMnUrlShortener.apiToken
+
+      beforeEach(() => {
+        config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
+        config.brkMnUrlShortener.apiToken = 'test-token'
+      })
+
+      afterEach(() => {
+        jest.restoreAllMocks()
+        config.brkMnUrlShortener.apiUrl = originalApiUrl
+        config.brkMnUrlShortener.apiToken = originalApiToken
+      })
+
+      test('is resolved before being synced to the adapter', async () => {
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/999999999')
+
+        const result = await conversationService.updateConversation(
+          { id: conversation._id.toString(), properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' } },
+          registeredUser
+        )
+
+        expect(result!.properties!.zoomMeetingUrl).toBe('https://zoom.us/j/999999999')
+        const adapters = await Adapter.find({ conversation: conversation._id })
+        expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/999999999')
+      })
+
+      test('throws and leaves the adapter unchanged when resolution fails', async () => {
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue(null)
+
+        await expect(
+          conversationService.updateConversation(
+            { id: conversation._id.toString(), properties: { zoomMeetingUrl: 'https://brkmn.example.org/spring-report' } },
+            registeredUser
+          )
+        ).rejects.toMatchObject({ statusCode: httpStatus.BAD_REQUEST })
+
+        const adapters = await Adapter.find({ conversation: conversation._id })
+        expect(adapters[0].config.meetingUrl).toBe('https://zoom.us/j/111111111')
+      })
+
+      // Regression test: a property resolved as a side effect of resolveConversationType (e.g.
+      // inside the feature-reconciliation block below, which runs whenever `features` changes
+      // and passes conversationDoc.properties through resolveConversationType by reference)
+      // mutates it in place — Mongoose won't detect that inside a Mixed field without an
+      // explicit markModified('properties') before save(). Simulates a short link that was
+      // somehow left unresolved on the persisted document (bypassing the service layer, the way
+      // a draft created under allowDraft leniency legitimately could be) to prove an update that
+      // never touches `properties` itself still persists the resolution, not just the in-memory
+      // object. (satisfiesTypeProperties requires a valid zoomUrl format, so the "adapter may now
+      // be creatable" block can't be used for this: an unresolved short link fails that format
+      // check and the block is skipped entirely — the feature-toggle branch has no such gate.)
+      test('persists a short link resolved as a side effect of an unrelated feature update, not just in memory', async () => {
+        await Conversation.updateOne(
+          { _id: conversation._id },
+          { $set: { 'properties.zoomMeetingUrl': 'https://brkmn.example.org/stale-link' } }
+        )
+        jest.spyOn(brkMnUrlShortener, 'resolveShortLink').mockResolvedValue('https://zoom.us/j/999999999')
+
+        await conversationService.updateConversation(
+          { id: conversation._id.toString(), features: [{ name: 'seriesHistory', enabled: true }] },
+          registeredUser
+        )
+
+        const persisted = await Conversation.findById(conversation._id)
+        expect(persisted!.properties!.zoomMeetingUrl).toBe('https://zoom.us/j/999999999')
+      })
+    })
+
     test('should update the bot name on the linked adapter', async () => {
       await conversationService.updateConversation(
         { id: conversation._id.toString(), properties: { botName: 'NewBotName' } },
@@ -2218,10 +2363,15 @@ describe('Conversation service methods', () => {
       describe('shortening', () => {
         const originalApiUrl = config.brkMnUrlShortener.apiUrl
         const originalApiToken = config.brkMnUrlShortener.apiToken
+        const originalCodePrefix = config.brkMnUrlShortener.codePrefix
 
         beforeEach(() => {
           config.brkMnUrlShortener.apiUrl = 'https://brkmn.example.org'
           config.brkMnUrlShortener.apiToken = 'test-token'
+          // Pinned rather than left to the environment's own .env: these tests assert the
+          // no-prefix code shape, so they must not depend on whatever
+          // BRKMN_URL_SHORTENER_CODE_PREFIX a local .env happens to set.
+          config.brkMnUrlShortener.codePrefix = undefined
           jest
             .spyOn(brkMnUrlShortener, 'createShortLink')
             .mockImplementation(async (url, shortened) => `https://brk.mn/${shortened}`)
@@ -2230,6 +2380,7 @@ describe('Conversation service methods', () => {
         afterEach(() => {
           config.brkMnUrlShortener.apiUrl = originalApiUrl
           config.brkMnUrlShortener.apiToken = originalApiToken
+          config.brkMnUrlShortener.codePrefix = originalCodePrefix
         })
 
         test('reuses a previously-shortened link on an unrelated update, without calling the shortener again', async () => {
