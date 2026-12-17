@@ -208,6 +208,11 @@ export default (io, socket) => {
     logger.debug('Leaving conversation via socket. Room: %s', roomId)
     socket.leave(roomId)
     socket.leave(getAdminRoomId(data.conversationId.toString()))
+    // Only when this is actually the conversation presence is currently tracking for this socket
+    // — an unrelated/mismatched leave call must not broadcast or clear state for the wrong one.
+    if (socket.data.conversationId === data.conversationId.toString()) {
+      leaveCurrentPresence()
+    }
   })
   socket.use(([event, args], next) => {
     logger.debug('Checking auth (JWT) for topic socket requests.')

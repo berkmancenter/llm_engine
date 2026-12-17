@@ -16,16 +16,19 @@ import { conversationOne, publicTopic, insertConversations } from '../../fixture
 
 setupIntTest()
 
-// A real conversation:join also broadcasts participant:joined over the socket (see the
-// "conversation:join live presence" and "disconnect" describe blocks below for the dedicated
-// coverage) — stub it everywhere else so unrelated tests don't need a live socket.io connection
-// just to join a room.
+// A real conversation:join also broadcasts participant:joined, and leaving a conversation (or
+// disconnecting) broadcasts participant:left — see the "conversation:join live presence",
+// "disconnect", and "conversation:leave" describe blocks below for the dedicated coverage. Stub
+// both everywhere else so unrelated tests don't need a live socket.io connection.
 let broadcastParticipantJoinedSpy: jest.SpiedFunction<typeof websocketGateway.broadcastParticipantJoined>
+let broadcastParticipantLeftSpy: jest.SpiedFunction<typeof websocketGateway.broadcastParticipantLeft>
 beforeEach(() => {
   broadcastParticipantJoinedSpy = jest.spyOn(websocketGateway, 'broadcastParticipantJoined').mockResolvedValue(undefined)
+  broadcastParticipantLeftSpy = jest.spyOn(websocketGateway, 'broadcastParticipantLeft').mockResolvedValue(undefined)
 })
 afterEach(() => {
   broadcastParticipantJoinedSpy.mockRestore()
+  broadcastParticipantLeftSpy.mockRestore()
 })
 
 // `participantSockets` stands in for whatever fetchSockets() would return for the room —
@@ -233,16 +236,6 @@ describe('conversation:join live presence', () => {
 /* Identity comes from socket.data, stamped by joinConversation above on a real (non-observer)
    join — this only covers the disconnect handler's own behavior given whatever ended up there. */
 describe('disconnect', () => {
-  let broadcastParticipantLeftSpy: jest.SpiedFunction<typeof websocketGateway.broadcastParticipantLeft>
-
-  beforeEach(() => {
-    broadcastParticipantLeftSpy = jest.spyOn(websocketGateway, 'broadcastParticipantLeft').mockResolvedValue(undefined)
-  })
-
-  afterEach(() => {
-    broadcastParticipantLeftSpy.mockRestore()
-  })
-
   it('broadcasts participant:left for a socket that joined a conversation', () => {
     const { handlers, socket } = registerWithFakeSocket()
     Object.assign(socket.data, { conversationId: 'conv-1', userId: 'user-1' })
@@ -298,6 +291,30 @@ describe('conversation:leave', () => {
     expect(socket.leave).toHaveBeenCalledWith(getRoomId(conversationId.toString()))
     expect(socket.leave).toHaveBeenCalledWith(getAdminRoomId(conversationId.toString()))
     expect(socket.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('broadcasts participant:left and clears presence when leaving the conversation currently tracked for this socket', async () => {
+    const { handlers, socket } = registerWithFakeSocket()
+    const conversationId = new mongoose.Types.ObjectId()
+    Object.assign(socket.data, { conversationId: conversationId.toString(), userId: 'user-1', displayName: 'Someone' })
+
+    await handlers['conversation:leave']({ conversationId })
+
+    expect(broadcastParticipantLeftSpy).toHaveBeenCalledWith(conversationId.toString(), { id: 'user-1' })
+    expect(socket.data.userId).toBeUndefined()
+    expect(socket.data.conversationId).toBeUndefined()
+  })
+
+  it('does not broadcast or clear presence when leaving a conversation other than the one currently tracked', async () => {
+    const { handlers, socket } = registerWithFakeSocket()
+    const trackedConversationId = new mongoose.Types.ObjectId().toString()
+    const unrelatedConversationId = new mongoose.Types.ObjectId()
+    Object.assign(socket.data, { conversationId: trackedConversationId, userId: 'user-1', displayName: 'Someone' })
+
+    await handlers['conversation:leave']({ conversationId: unrelatedConversationId })
+
+    expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
+    expect(socket.data.conversationId).toBe(trackedConversationId)
   })
 })
 
