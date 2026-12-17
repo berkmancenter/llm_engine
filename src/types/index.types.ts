@@ -2315,6 +2315,17 @@ export interface ConversationCreatedEvent {
   topicId?: string
 }
 
+/* Dispatched once, ~1 hour before a scheduled conversation's start (see
+   conversation.service/index.ts's scheduleConversationStartingSoon and
+   jobs/handlers/conversation.ts's conversationStartingSoon handler) — independent of the
+   pregame-feature-gated conversationWindowOpened/Countdown events, which only exist when that
+   feature is enabled and default to a 15-minute lead time. */
+export interface ConversationStartingSoonEvent {
+  type: 'conversationStartingSoon'
+  conversationId: string
+  topicId?: string
+}
+
 export type ConversationEvent =
   | ConversationStoppedEvent
   | ConversationStartedEvent
@@ -2322,6 +2333,7 @@ export type ConversationEvent =
   | ConversationWindowOpenedEvent
   | ConversationWindowCountdownEvent
   | ConversationCreatedEvent
+  | ConversationStartingSoonEvent
 
 export interface IAgent {
   _id?: mongoose.Types.ObjectId

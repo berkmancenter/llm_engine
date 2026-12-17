@@ -219,6 +219,8 @@ describe('Conversation service methods', () => {
     jest.spyOn(schedule, 'agentResponse').mockResolvedValue()
     jest.spyOn(schedule, 'conversationEndingSoon').mockResolvedValue()
     jest.spyOn(schedule, 'cancelConversationEndingSoon').mockResolvedValue(undefined)
+    jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue()
+    jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
     jest.spyOn(defineJob, 'batchTranscript').mockResolvedValue()
     jest.spyOn(defineJob, 'periodicAgent').mockResolvedValue()
     jest.spyOn(defineJob, 'agentResponse').mockResolvedValue()
@@ -2726,6 +2728,128 @@ describe('Conversation service methods', () => {
 
       expect(cancelSpy).toHaveBeenCalledWith(conversation._id)
       expect(scheduleSpy).toHaveBeenCalled()
+    })
+
+    test('should reschedule the starting-soon reminder, 1 hour before the new scheduledTime, when scheduledTime changes', async () => {
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+
+      const newStart = new Date(Date.now() + 7200000) // 2 hours out
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), scheduledTime: newStart },
+        registeredUser
+      )
+
+      expect(cancelSpy).toHaveBeenCalledWith(conversation._id)
+      expect(scheduleSpy).toHaveBeenCalledWith(new Date(newStart.getTime() - 60 * 60 * 1000), {
+        conversationId: conversation._id
+      })
+    })
+
+    test('should not schedule a starting-soon reminder when the new scheduledTime is under an hour out', async () => {
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+
+      const newStart = new Date(Date.now() + 30 * 60 * 1000) // 30 minutes out
+      await conversationService.updateConversation(
+        { id: conversation._id.toString(), scheduledTime: newStart },
+        registeredUser
+      )
+
+      expect(cancelSpy).toHaveBeenCalledWith(conversation._id)
+      expect(scheduleSpy).not.toHaveBeenCalled()
+    })
+
+    /* Unlike scheduleConversationPreEventWindow, the starting-soon job handler already covers
+       drafts (see jobs/handlers/conversation.ts), so finishing a draft is not itself a reason to
+       touch this job — only an actual scheduledTime edit is. The reminder scheduled at creation
+       time (below) is left alone. Before this fix, finishing a draft unconditionally cancelled
+       and attempted to reschedule it, which could lose the reminder entirely if the draft was
+       finished within the last hour before its scheduled start (see the regression test below). */
+    test('should not touch the starting-soon reminder when an update finishes a draft without changing scheduledTime', async () => {
+      const draftConversation = await conversationService.createConversationFromType(
+        {
+          type: 'eventAssistant',
+          name: 'Still A Draft',
+          platforms: ['zoom'],
+          topicId: topicOne._id.toString(),
+          scheduledTime: new Date(Date.now() + 7200000),
+          properties: { zoomMeetingUrl: 'https://zoom.us/j/333333333' }
+        },
+        registeredUser
+      )
+      expect(draftConversation.draft).toBe(true)
+
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+      // Both spies already recorded a call from creating the fixtures above (the outer
+      // beforeEach's own `conversation` and this test's `draftConversation` each schedule a
+      // reminder at creation time) — clear that unrelated history so the assertions below
+      // reflect only what updateConversation itself does.
+      cancelSpy.mockClear()
+      scheduleSpy.mockClear()
+
+      const updated = await conversationService.updateConversation(
+        { id: draftConversation._id.toString(), scheduledEndTime: new Date(Date.now() + 10800000) },
+        registeredUser
+      )
+
+      expect(updated!.draft).toBe(false)
+      expect(cancelSpy).not.toHaveBeenCalled()
+      expect(scheduleSpy).not.toHaveBeenCalled()
+    })
+
+    /* Regression test for the bug described above: finishing a draft less than an hour before its
+       scheduled start must not disturb the reminder already scheduled at creation time. Before the
+       fix, finishedDraft alone triggered scheduleConversationStartingSoon, which cancelled the
+       existing job and then skipped rescheduling it (the "under an hour out" guard), losing it
+       for good. */
+    test('finishing a draft within the last hour before its scheduled start does not lose the already-scheduled reminder', async () => {
+      const draftConversation = await conversationService.createConversationFromType(
+        {
+          type: 'eventAssistant',
+          name: 'Finished Just In Time',
+          platforms: ['zoom'],
+          topicId: topicOne._id.toString(),
+          scheduledTime: new Date(Date.now() + 30 * 60 * 1000), // 30 minutes out: under the 1-hour lead
+          properties: { zoomMeetingUrl: 'https://zoom.us/j/444444444' }
+        },
+        registeredUser
+      )
+      expect(draftConversation.draft).toBe(true)
+
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+      // Same reasoning as the test above: isolate the assertions from the reminder each fixture's
+      // own creation already scheduled.
+      cancelSpy.mockClear()
+      scheduleSpy.mockClear()
+
+      const updated = await conversationService.updateConversation(
+        { id: draftConversation._id.toString(), scheduledEndTime: new Date(Date.now() + 90 * 60 * 1000) },
+        registeredUser
+      )
+
+      expect(updated!.draft).toBe(false)
+      expect(cancelSpy).not.toHaveBeenCalled()
+      expect(scheduleSpy).not.toHaveBeenCalled()
+    })
+
+    /* Regression test for the second bug: clearing scheduledTime via update left the already-
+       scheduled starting-soon job armed forever, since scheduleConversationStartingSoon (which
+       does the cancelling) was never called once conversationDoc.scheduledTime became falsy. */
+    test('clearing scheduledTime via update cancels the already-scheduled starting-soon reminder', async () => {
+      const cancelSpy = jest.spyOn(schedule, 'cancelConversationStartingSoon').mockResolvedValue(undefined)
+      const scheduleSpy = jest.spyOn(schedule, 'conversationStartingSoon').mockResolvedValue(undefined)
+      // conversation (the outer beforeEach's fixture) already scheduled a reminder at creation —
+      // clear that before isolating the assertions to this update call.
+      cancelSpy.mockClear()
+      scheduleSpy.mockClear()
+
+      await conversationService.updateConversation({ id: conversation._id.toString(), scheduledTime: null }, registeredUser)
+
+      expect(cancelSpy).toHaveBeenCalledWith(conversation._id)
+      expect(scheduleSpy).not.toHaveBeenCalled()
     })
 
     describe('preEvent window scheduling', () => {

@@ -17,6 +17,8 @@ const conversationEventTriggerId = (event: ConversationEvent) => {
       return `event:conversationWindowCountdown:${event.conversationId}:${event.phase}:${event.remainingMs}`
     case 'conversationCreated':
       return `event:conversationCreated:${event.conversationId}`
+    case 'conversationStartingSoon':
+      return `event:conversationStartingSoon:${event.conversationId}`
     default: {
       const _exhaustive: never = event
       throw new Error(`Unhandled event type: ${(_exhaustive as ConversationEvent).type}`)

@@ -115,6 +115,60 @@ describe('admin agent type (integration)', () => {
     })
   })
 
+  describe('conversationStartingSoon', () => {
+    it('posts the same reminder shape as conversationCreated, for a real scheduled draft event', async () => {
+      const topic = newPublicTopic()
+      await insertTopics([topic])
+      const conversation = new Conversation({
+        name: 'Unconfigured Event',
+        owner: registeredUser._id,
+        topic: topic._id,
+        conversationType: 'eventAssistant',
+        draft: true,
+        properties: {},
+        agents: []
+      })
+      await conversation.save()
+
+      const responses = await callOnConversationEvent({
+        type: 'conversationStartingSoon',
+        conversationId: conversation._id.toString()
+      })
+
+      expect(responses).toHaveLength(1)
+      expect(responses[0].channels).toEqual([adminChannel])
+      expect(responses[0].message).toContain('⏰')
+      expect(responses[0].message).toContain('Unconfigured Event')
+      expect(responses[0].message).toContain('starts in about an hour')
+      expect(responses[0].message).toContain('(still a draft!)')
+      expect(responses[0].message).toContain('Missing before this can run')
+      expect(responses[0].message).toContain('Zoom Meeting URL')
+    })
+
+    it('reports nothing missing and no draft flag for a fully configured real event', async () => {
+      const topic = newPublicTopic()
+      await insertTopics([topic])
+      const conversation = new Conversation({
+        name: 'Fully Configured Event',
+        owner: registeredUser._id,
+        topic: topic._id,
+        conversationType: 'eventAssistant',
+        draft: false,
+        properties: { zoomMeetingUrl: 'https://zoom.us/j/123456789' },
+        agents: []
+      })
+      await conversation.save()
+
+      const responses = await callOnConversationEvent({
+        type: 'conversationStartingSoon',
+        conversationId: conversation._id.toString()
+      })
+
+      expect(responses[0].message).not.toContain('(still a draft!)')
+      expect(responses[0].message).not.toContain('Missing before this can run')
+    })
+  })
+
   describe('conversationStopped', () => {
     it('posts the post-event summary for a real conversation that has one', async () => {
       const conversation = new Conversation({

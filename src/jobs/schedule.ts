@@ -140,6 +140,12 @@ const schedule = {
   cancelConversationEndingSoon: async (conversationId) => {
     await agenda.cancel({ name: 'conversationEndingSoon', 'data.conversationId': conversationId })
   },
+  conversationStartingSoon: async (scheduledAt: Date, data: { conversationId: string }) => {
+    await agenda.schedule(scheduledAt, 'conversationStartingSoon', data)
+  },
+  cancelConversationStartingSoon: async (conversationId) => {
+    await agenda.cancel({ name: 'conversationStartingSoon', 'data.conversationId': conversationId })
+  },
   pollExpired: async (expirationDate: Date, data: { pollId: string; conversationId: string }) => {
     await agenda.schedule(expirationDate, 'poll expired', data)
   },

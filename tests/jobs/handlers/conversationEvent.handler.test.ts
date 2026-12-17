@@ -117,6 +117,19 @@ describe('conversationEvent handler', () => {
     expect(onConversationEventSpy).toHaveBeenCalledTimes(1)
   })
 
+  // Confirms conversationEventTriggerId's new 'conversationStartingSoon' case actually produces
+  // a working idempotency key, not just that it compiles (the _exhaustive: never check only
+  // guarantees every event type is handled, not that the id it builds is correct/stable).
+  test('does not call onConversationEvent a second time for the same conversationStartingSoon event', async () => {
+    const onConversationEventSpy = jest.spyOn(Agent.prototype, 'onConversationEvent').mockResolvedValue([])
+    const event = { type: 'conversationStartingSoon', conversationId: conversation._id.toString() }
+
+    await handlers.conversationEvent(makeJob({ event }))
+    await handlers.conversationEvent(makeJob({ event }))
+
+    expect(onConversationEventSpy).toHaveBeenCalledTimes(1)
+  })
+
   test('still calls onConversationEvent for a different event type on the same conversation', async () => {
     const onConversationEventSpy = jest.spyOn(Agent.prototype, 'onConversationEvent').mockResolvedValue([])
 

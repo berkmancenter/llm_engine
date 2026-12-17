@@ -13,17 +13,11 @@ function escapeLinkText(text: string): string {
   return text.replace(/[[\]]/g, '\\$&')
 }
 
-async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
-  /* Projected, not the whole document: the post('findOne') hook in conversation.model.ts calls
-     doc.populate('agents') when enableAgents is true, which crashes on a lean result (no
-     .populate method) — excluding the field from the select keeps it falsy on doc, same as every
-     other lean() read of this model. */
-  const conversation = await Conversation.findById(evt.conversationId)
-    .select('name conversationType draft owner eventLinks resources topic properties')
-    .populate('owner', 'username email')
-    .lean()
-  if (!conversation) return []
-
+/* Shared by handleConversationCreated and handleConversationStartingSoon below — both post
+   essentially the same links/missing-requirements/resources summary, just with a different
+   leading header line. `conversation` is the lean projection both handlers fetch (see either
+   handler's own .select() for the exact fields this reads). */
+function buildEventSummaryLines(conversation, headerLine: string): string[] {
   const conversationType = conversation.conversationType ? getConversationType(conversation.conversationType) : undefined
   const missing = missingRequirements(conversation, conversationType)
   const owner = conversation.owner as { username?: string; email?: string } | undefined
@@ -38,14 +32,8 @@ async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
   const resourceCount = (conversation.resources ?? []).length
   const adminUrl = emailService.eventPageUrl(conversation)
 
-  // Plain markdown text (converted to Slack mrkdwn generically by the adapter's sendMessage, same
-  // as every other agent's text response) rather than a Block Kit card — nothing here needs
-  // interactivity, and no renderData is ever read by anything but the card it would have built.
-  const headerEmoji = conversation.draft ? ':memo:' : ':white_check_mark:'
-  const lines = [
-    `${headerEmoji} **[${escapeLinkText(conversation.name)}](${adminUrl})** was just created${
-      conversation.draft ? ' (draft)' : ''
-    }.`,
+  return [
+    headerLine,
     missing.length > 0 && `Missing before this can run: ${missing.join(', ')}.`,
     resourceCount === 0 && `No background resources uploaded yet — [edit the event](${adminUrl}) to add any you want used.`,
     `organizer: ${organizer}`,
@@ -54,6 +42,62 @@ async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
         .map((link) => `- [${escapeLinkText(link.label)}](${link.url})${link.description ? ` (${link.description})` : ''}`)
         .join('\n')
   ].filter((line): line is string => Boolean(line))
+}
+
+async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
+  /* Projected, not the whole document: the post('findOne') hook in conversation.model.ts calls
+     doc.populate('agents') when enableAgents is true, which crashes on a lean result (no
+     .populate method) — excluding the field from the select keeps it falsy on doc, same as every
+     other lean() read of this model. */
+  const conversation = await Conversation.findById(evt.conversationId)
+    .select('name conversationType draft owner eventLinks resources topic properties')
+    .populate('owner', 'username email')
+    .lean()
+  if (!conversation) return []
+
+  const adminUrl = emailService.eventPageUrl(conversation)
+
+  // Plain markdown text (converted to Slack mrkdwn generically by the adapter's sendMessage, same
+  // as every other agent's text response) rather than a Block Kit card — nothing here needs
+  // interactivity, and no renderData is ever read by anything but the card it would have built.
+  const headerEmoji = conversation.draft ? ':memo:' : ':white_check_mark:'
+  const lines = buildEventSummaryLines(
+    conversation,
+    `${headerEmoji} **[${escapeLinkText(conversation.name)}](${adminUrl})** was just created${
+      conversation.draft ? ' (draft)' : ''
+    }.`
+  )
+
+  return [
+    {
+      visible: true,
+      message: lines.join('\n\n'),
+      messageType: 'text' as const,
+      channels: this.conversation.channels
+    }
+  ]
+}
+
+/* Fires once, ~1 hour before a scheduled event's start (see
+   conversation.service/index.ts's scheduleConversationStartingSoon and
+   jobs/handlers/conversation.ts's conversationStartingSoon handler) — independent of the
+   pregame-feature-gated conversationWindowOpened/Countdown events. Deliberately not gated on
+   conversation.draft: an incomplete draft about to start is exactly the case this reminder exists
+   for, same as handleConversationCreated's own missing-requirements nudge above. */
+async function handleConversationStartingSoon(this: IAgent, evt: ConversationEvent) {
+  const conversation = await Conversation.findById(evt.conversationId)
+    .select('name conversationType draft owner eventLinks resources topic properties')
+    .populate('owner', 'username email')
+    .lean()
+  if (!conversation) return []
+
+  const adminUrl = emailService.eventPageUrl(conversation)
+  const lines = buildEventSummaryLines(
+    conversation,
+    `⏰ **[${escapeLinkText(conversation.name)}](${adminUrl})** starts in about an hour${
+      conversation.draft ? ' (still a draft!)' : ''
+    }.`
+  )
 
   return [
     {
@@ -93,16 +137,17 @@ async function handleConversationStopped(this: IAgent, evt: ConversationEvent) {
 
 const LIFECYCLE_HANDLERS = {
   conversationCreated: handleConversationCreated,
-  conversationStopped: handleConversationStopped
-  // future admin lifecycle reactions (e.g. a "starting soon" nudge off conversationWindowCountdown)
-  // add a case here, not a new agent.
+  conversationStopped: handleConversationStopped,
+  conversationStartingSoon: handleConversationStartingSoon
+  // future admin lifecycle reactions add a case here, not a new agent.
 }
 
 export default verify({
   name: 'Admin',
   description:
     'Posts internal notifications about conversation lifecycle events (currently: a conversation being ' +
-    'created, including drafts, and a public event ending) to a dedicated admin Slack channel.',
+    'created, including drafts, a scheduled event starting within the hour, and a public event ending) ' +
+    'to a dedicated admin Slack channel.',
   priority: 100,
   maxTokens: undefined,
   defaultTriggers: {},
