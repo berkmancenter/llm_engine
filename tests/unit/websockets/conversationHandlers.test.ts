@@ -5,6 +5,7 @@ import logger from '../../../src/config/logger.js'
 import registerConversationHandlers, { collectChannelIntros } from '../../../src/websockets/handlers/conversationHandlers.js'
 import { getRoomId, getAdminRoomId } from '../../../src/websockets/utils.js'
 import conversationService from '../../../src/services/conversation.service/index.js'
+import websocketGateway from '../../../src/websockets/websocketGateway.js'
 import { Agent, AgentIntroduction, Channel, Conversation } from '../../../src/models/index.js'
 import { setAgentTypes } from '../../../src/models/user.model/agent.model/index.js'
 import defaultAgentTypes from '../../../src/agents/index.js'
@@ -15,9 +16,25 @@ import { conversationOne, publicTopic, insertConversations } from '../../fixture
 
 setupIntTest()
 
-const registerWithFakeSocket = () => {
+// A real conversation:join also broadcasts participant:joined over the socket (see the
+// "conversation:join live presence" and "disconnect" describe blocks below for the dedicated
+// coverage) — stub it everywhere else so unrelated tests don't need a live socket.io connection
+// just to join a room.
+let broadcastParticipantJoinedSpy: jest.SpiedFunction<typeof websocketGateway.broadcastParticipantJoined>
+beforeEach(() => {
+  broadcastParticipantJoinedSpy = jest.spyOn(websocketGateway, 'broadcastParticipantJoined').mockResolvedValue(undefined)
+})
+afterEach(() => {
+  broadcastParticipantJoinedSpy.mockRestore()
+})
+
+// `participantSockets` stands in for whatever fetchSockets() would return for the room —
+// each entry's shape mirrors a real (remote) socket's `.data`, since getConversationParticipants
+// only ever reads that.
+const registerWithFakeSocket = (participantSockets: { data?: { userId?: string; displayName?: string } }[] = []) => {
   const handlers: Record<string, (...args: unknown[]) => unknown> = {}
   const socket = {
+    data: {} as Record<string, unknown>,
     join: jest.fn(),
     leave: jest.fn(),
     use: jest.fn(),
@@ -26,8 +43,13 @@ const registerWithFakeSocket = () => {
       handlers[event] = handler
     }
   }
-  registerConversationHandlers({}, socket)
-  return { handlers, socket }
+  const io = {
+    in: jest.fn().mockReturnValue({
+      fetchSockets: jest.fn<() => Promise<typeof participantSockets>>().mockResolvedValue(participantSockets)
+    })
+  }
+  registerConversationHandlers(io, socket)
+  return { handlers, socket, io }
 }
 
 // catchAsync swallows a failed join into logger.error and never calls back, so surface it instead of timing out
@@ -50,7 +72,7 @@ describe('conversation:join logging', () => {
     await insertUsers([userOne])
     const topic = newPublicTopic()
     await insertTopics([topic])
-    user = { _id: userOne._id, email: userOne.email }
+    user = { _id: userOne._id, email: userOne.email, pseudonyms: userOne.pseudonyms }
     conversation = await Conversation.create({
       name: 'Join timing room',
       owner: userOne._id,
@@ -131,7 +153,122 @@ describe('conversation:join logging', () => {
 
     expect(socket.join).toHaveBeenCalledWith(getRoomId(conversation._id.toString()))
     expect(socket.join).toHaveBeenCalledWith(getRoomId(conversation._id.toString(), channel.name))
-    expect(reply).toEqual({ intros: expect.any(Array) })
+    expect(reply).toEqual({ intros: expect.any(Array), participants: expect.any(Array) })
+  })
+})
+
+/* Live presence: a running participant count on the frontend, built from socket.io room
+   membership rather than ConversationMembership's lifetime `joined` flag (which only tracks a
+   user's first-ever visit, not who's currently connected). */
+describe('conversation:join live presence', () => {
+  let conversation
+  let user
+
+  beforeEach(async () => {
+    await insertUsers([userOne])
+    const topic = newPublicTopic()
+    await insertTopics([topic])
+    user = { _id: userOne._id, email: userOne.email, pseudonyms: userOne.pseudonyms }
+    conversation = await Conversation.create({
+      name: 'Presence room',
+      owner: userOne._id,
+      topic: topic._id,
+      enableDMs: [],
+      enableAgents: false
+    })
+  })
+
+  it('stamps identity on the socket and broadcasts participant:joined for an ordinary join', async () => {
+    const { handlers, socket } = registerWithFakeSocket()
+
+    await joinAndWaitForCallback(handlers['conversation:join'], { conversationId: conversation._id, user })
+
+    expect(socket.data.userId).toBe(userOne._id.toString())
+    expect(socket.data.displayName).toBe(userOne.pseudonyms[0].pseudonym)
+    expect(socket.data.conversationId).toBe(conversation._id.toString())
+    expect(broadcastParticipantJoinedSpy).toHaveBeenCalledWith(conversation._id.toString(), {
+      id: userOne._id.toString(),
+      name: userOne.pseudonyms[0].pseudonym
+    })
+  })
+
+  it('does not stamp identity or broadcast for an observer join', async () => {
+    const { handlers, socket } = registerWithFakeSocket()
+
+    await joinAndWaitForCallback(handlers['conversation:join'], {
+      conversationId: conversation._id,
+      user,
+      observer: true
+    })
+
+    expect(socket.data.userId).toBeUndefined()
+    expect(broadcastParticipantJoinedSpy).not.toHaveBeenCalled()
+  })
+
+  it("returns the room's current roster in the join ack, deduped by userId", async () => {
+    const otherUserId = new mongoose.Types.ObjectId().toString()
+    const { handlers } = registerWithFakeSocket([
+      { data: { userId: otherUserId, displayName: 'Other Participant' } },
+      // A second tab for the same user as the one joining below — must collapse to one entry.
+      { data: { userId: userOne._id.toString(), displayName: 'Bold Aardvark' } },
+      // No userId stamped (e.g. an observer's socket) — must be excluded entirely.
+      { data: {} }
+    ])
+
+    const reply = (await joinAndWaitForCallback(handlers['conversation:join'], {
+      conversationId: conversation._id,
+      user
+    })) as { participants: { id: string; name: string }[] }
+
+    expect(reply.participants).toEqual(
+      expect.arrayContaining([
+        { id: otherUserId, name: 'Other Participant' },
+        { id: userOne._id.toString(), name: 'Bold Aardvark' }
+      ])
+    )
+    expect(reply.participants).toHaveLength(2)
+  })
+})
+
+/* Identity comes from socket.data, stamped by joinConversation above on a real (non-observer)
+   join — this only covers the disconnect handler's own behavior given whatever ended up there. */
+describe('disconnect', () => {
+  let broadcastParticipantLeftSpy: jest.SpiedFunction<typeof websocketGateway.broadcastParticipantLeft>
+
+  beforeEach(() => {
+    broadcastParticipantLeftSpy = jest.spyOn(websocketGateway, 'broadcastParticipantLeft').mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    broadcastParticipantLeftSpy.mockRestore()
+  })
+
+  it('broadcasts participant:left for a socket that joined a conversation', () => {
+    const { handlers, socket } = registerWithFakeSocket()
+    Object.assign(socket.data, { conversationId: 'conv-1', userId: 'user-1' })
+
+    handlers.disconnect()
+
+    expect(broadcastParticipantLeftSpy).toHaveBeenCalledWith('conv-1', { id: 'user-1' })
+  })
+
+  it('does not broadcast for a socket that never joined a conversation', () => {
+    const { handlers } = registerWithFakeSocket()
+
+    handlers.disconnect()
+
+    expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not broadcast for a socket that only ever joined as an observer', () => {
+    // An observer's socket gets conversationId stamped nowhere — joinConversation skips the
+    // whole socket.data stamp for one, so userId is absent too.
+    const { handlers, socket } = registerWithFakeSocket()
+    Object.assign(socket.data, { conversationId: 'conv-1' })
+
+    handlers.disconnect()
+
+    expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -548,14 +685,14 @@ describe('admin room membership', () => {
     const asAdmin = registerWithFakeSocket()
     await joinAndWaitForCallback(asAdmin.handlers['conversation:join'], {
       conversationId: conversation._id,
-      user: { _id: userOne._id, email: userOne.email, role: 'admin' }
+      user: { _id: userOne._id, email: userOne.email, role: 'admin', pseudonyms: userOne.pseudonyms }
     })
     expect(asAdmin.socket.join).toHaveBeenCalledWith(adminRoom())
 
     const asParticipant = registerWithFakeSocket()
     await joinAndWaitForCallback(asParticipant.handlers['conversation:join'], {
       conversationId: conversation._id,
-      user: { _id: userOne._id, email: userOne.email, role: 'participant' }
+      user: { _id: userOne._id, email: userOne.email, role: 'participant', pseudonyms: userOne.pseudonyms }
     })
     expect(asParticipant.socket.join).not.toHaveBeenCalledWith(adminRoom())
   })
@@ -610,11 +747,11 @@ describe('admin room membership', () => {
   describe('role changes after joining', () => {
     const adminData = () => ({
       conversationId: conversation._id,
-      user: { _id: userOne._id, email: userOne.email, role: 'admin' }
+      user: { _id: userOne._id, email: userOne.email, role: 'admin', pseudonyms: userOne.pseudonyms }
     })
     const participantData = () => ({
       conversationId: conversation._id,
-      user: { _id: userOne._id, email: userOne.email, role: 'participant' }
+      user: { _id: userOne._id, email: userOne.email, role: 'participant', pseudonyms: userOne.pseudonyms }
     })
 
     it('joins a tracker room next to the admin room, so a role change can find the socket', async () => {

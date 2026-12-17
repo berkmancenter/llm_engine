@@ -10,6 +10,8 @@ import { Conversation, Topic } from '../../models/index.js'
 import { IChannel } from '../../types/index.types.js'
 import introduceOnce from '../../services/agentIntroduction.service.js'
 import isPreEventWindowOpen from '../../services/conversation.service/preEventWindow.js'
+import websocketGateway from '../websocketGateway.js'
+import { resolveDisplayName } from '../../services/user.service.js'
 
 /**
  * @param {boolean} [options.observer] - a shared screen gets the presentation greeting, built fresh
@@ -37,6 +39,21 @@ export async function collectChannelIntros(conversation, channelNames, user, { o
     ...intro,
     channels: intro.channels?.map((ch) => ch.name)
   }))
+}
+
+/**
+ * Who's currently in a conversation's bare room, deduped by userId so a person with two tabs
+ * open only counts once. Relies on `fetchSockets()` going through the cluster adapter (see
+ * SocketIO.evictFromAdminRooms for the existing precedent), so this reaches sockets held by
+ * other worker processes too — no separate counter/map to keep in sync across them.
+ */
+async function getConversationParticipants(io, roomId: string): Promise<{ id: string; name: string }[]> {
+  const sockets = await io.in(roomId).fetchSockets()
+  const byUserId = new Map<string, string>()
+  for (const s of sockets) {
+    if (s.data?.userId) byUserId.set(s.data.userId, s.data.displayName)
+  }
+  return [...byUserId].map(([id, name]) => ({ id, name }))
 }
 
 export default (io, socket) => {
@@ -108,6 +125,23 @@ export default (io, socket) => {
     socket.join(conversationRoomId)
     joinAdminRoomIfAdmin(data)
 
+    // A shared-screen observer is not a participant, same as it's excluded from
+    // ConversationMembership's firstJoin welcome (see conversation.service/index.js's own
+    // joinConversation) — stamping identity only for a real join is what keeps it out of the
+    // live roster below, with no separate observer check needed there.
+    if (!observer) {
+      Object.assign(socket.data, {
+        userId: data.user._id.toString(),
+        displayName: resolveDisplayName(data.user, conversation).pseudonym,
+        conversationId: data.conversationId.toString()
+      })
+      await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
+        id: socket.data.userId,
+        name: socket.data.displayName
+      })
+    }
+    const participants = await getConversationParticipants(io, conversationRoomId)
+
     let intros: Awaited<ReturnType<typeof collectChannelIntros>> = []
     if (channels.length > 0) {
       await authChannels(channels, data.conversationId.toString(), data.user)
@@ -123,7 +157,7 @@ export default (io, socket) => {
         Date.now() - startedAt
       }ms`
     )
-    if (typeof callback === 'function') callback({ intros })
+    if (typeof callback === 'function') callback({ intros, participants })
   })
   /* A side-effect-free passcode check — unlike conversation:join/channel:join, never joins a
      room or generates agent intros, so it's safe to call once per incoming client rather than
@@ -171,5 +205,14 @@ export default (io, socket) => {
   socket.on('topic:disconnect', () => {
     logger.info('Socket disconnecting from topic.')
     socket.disconnect(true)
+  })
+  // Identity comes from socket.data (stamped above in joinConversation), not from socket.rooms —
+  // socket.io already left every room by the time 'disconnect' fires, but socket.data survives
+  // that cleanup. A socket that never joined a conversation (or only ever joined as an observer)
+  // has neither field set, so nothing is broadcast for it.
+  socket.on('disconnect', () => {
+    if (socket.data.conversationId && socket.data.userId) {
+      websocketGateway.broadcastParticipantLeft(socket.data.conversationId, { id: socket.data.userId })
+    }
   })
 }

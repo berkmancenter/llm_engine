@@ -255,6 +255,20 @@ class WebsocketGateway {
     await this.broadcast(conversation._id.toString(), 'conversation:ending', { conversationId: conversation._id.toString() })
   }
 
+  /**
+   * Live presence deltas for the conversation's bare room, so clients can keep a running
+   * participant count without re-fetching the whole roster. Fired on every socket join/disconnect
+   * (not gated on ConversationMembership's lifetime `joined` flag, which only tracks a user's
+   * first-ever visit, not who's currently connected) — see conversationHandlers.ts/messageHandlers.ts.
+   */
+  async broadcastParticipantJoined(conversationId: string, participant: { id: string; name: string }) {
+    await this.broadcast(conversationId, 'participant:joined', participant)
+  }
+
+  async broadcastParticipantLeft(conversationId: string, participant: { id: string }) {
+    await this.broadcast(conversationId, 'participant:left', participant)
+  }
+
   async broadcastResourcesUpdated(conversationId: string, resources) {
     await this.broadcast(conversationId, 'resources:updated', { resources: resources.map((r) => r.toJSON()) })
   }
