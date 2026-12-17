@@ -879,10 +879,10 @@ const updateConversation = async (conversationBody, user) => {
   ) {
     await scheduleConversationPreEventWindow(conversationDoc!)
   }
-  // Same finishedDraft reasoning as scheduleConversationPreEventWindow above: a draft that only
-  // just became complete needs its starting-soon reminder scheduled too, not just a scheduledTime
-  // edit on an already-complete event. preEventMinutes is unrelated to this reminder.
-  if ((restBody.scheduledTime !== undefined || finishedDraft) && conversationDoc!.scheduledTime) {
+  // Unlike scheduleConversationPreEventWindow, the starting-soon job handler already covers
+  // drafts (see jobs/handlers/conversation.ts), so finishing a draft never needs a reschedule —
+  // only an actual scheduledTime edit does. preEventMinutes is unrelated to this reminder.
+  if (restBody.scheduledTime !== undefined && conversationDoc!.scheduledTime) {
     await scheduleConversationStartingSoon(conversationDoc!)
   }
   if (restBody.scheduledEndTime !== undefined && conversationDoc!.scheduledEndTime) {
