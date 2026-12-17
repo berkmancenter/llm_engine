@@ -122,11 +122,21 @@ describe('engineSocket', () => {
     )
 
     const engineSocket = await engineServerSocketPromise
-    const payload = await waitForServerEvent<{ conversationId: string; token: string; channels: unknown[] }>(
-      engineSocket,
-      'conversation:join'
-    )
-    expect(payload).toEqual({ conversationId: 'conv-1', token: 'token-abc', channels: [{ name: 'transcript' }] })
+    // observer: true — a server-side Zoom bridge, not a human viewer, so it must not count
+    // toward the live participant count or trigger membership/welcome side effects a real join
+    // would (see conversationHandlers.ts's joinConversation).
+    const payload = await waitForServerEvent<{
+      conversationId: string
+      token: string
+      channels: unknown[]
+      observer: boolean
+    }>(engineSocket, 'conversation:join')
+    expect(payload).toEqual({
+      conversationId: 'conv-1',
+      token: 'token-abc',
+      channels: [{ name: 'transcript' }],
+      observer: true
+    })
   })
 
   test('includes the transcript channel with its passcode when configured', async () => {
