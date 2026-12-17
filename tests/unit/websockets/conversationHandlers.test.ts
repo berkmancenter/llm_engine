@@ -270,6 +270,19 @@ describe('disconnect', () => {
 
     expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
   })
+
+  /* disconnect is a synchronous, non-catchAsync socket.io event handler with no caller awaiting
+     it — a rejected promise left dangling here would be an unhandled rejection, which this app's
+     global handler (src/index.ts) treats as fatal and exits the whole worker process. */
+  it('does not throw or leave an unhandled rejection when the broadcast itself fails', async () => {
+    broadcastParticipantLeftSpy.mockRejectedValue(new Error('adapter down'))
+    const { handlers, socket } = registerWithFakeSocket()
+    Object.assign(socket.data, { conversationId: 'conv-1', userId: 'user-1' })
+
+    expect(() => handlers.disconnect()).not.toThrow()
+    // Let the rejected promise's .catch() handler actually run before the test ends.
+    await new Promise(process.nextTick)
+  })
 })
 
 /* Socket.io gives a client no room attribution on a received event, so a client moving

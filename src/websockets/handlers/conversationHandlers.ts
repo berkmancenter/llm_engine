@@ -57,6 +57,24 @@ async function getConversationParticipants(io, roomId: string): Promise<{ id: st
 }
 
 export default (io, socket) => {
+  /* Shared by an explicit conversation:leave, an implicit leave when the same socket joins a
+     different conversation without one, and disconnect — all three mean "this user is no longer
+     present here" and must broadcast/clean up identically. socket.leave() on a room the socket
+     isn't in (already left, or disconnect already dropped it) is a harmless no-op, so this is
+     always safe to call even when there's nothing to do (the userId/conversationId guard below
+     handles that case too). Never awaited by callers: broadcastParticipantLeft's own rejection
+     is caught here so a transient broadcast failure can never surface as an unhandled rejection
+     (this runs from the synchronous, non-catchAsync disconnect handler too). */
+  const leaveCurrentPresence = () => {
+    const { conversationId, userId } = socket.data
+    if (!conversationId || !userId) return
+    socket.leave(getRoomId(conversationId))
+    socket.leave(getAdminRoomId(conversationId))
+    websocketGateway
+      .broadcastParticipantLeft(conversationId, { id: userId })
+      .catch((err) => logger.warn(`Failed to broadcast participant:left for conversation ${conversationId}: ${err}`))
+    Object.assign(socket.data, { userId: undefined, displayName: undefined, conversationId: undefined })
+  }
   const joinUser = catchAsync(async (data) => {
     logger.debug('Joining user via socket. UserId = %s', data.user._id)
     socket.join(data.user._id.toString())
@@ -209,10 +227,6 @@ export default (io, socket) => {
   // Identity comes from socket.data (stamped above in joinConversation), not from socket.rooms —
   // socket.io already left every room by the time 'disconnect' fires, but socket.data survives
   // that cleanup. A socket that never joined a conversation (or only ever joined as an observer)
-  // has neither field set, so nothing is broadcast for it.
-  socket.on('disconnect', () => {
-    if (socket.data.conversationId && socket.data.userId) {
-      websocketGateway.broadcastParticipantLeft(socket.data.conversationId, { id: socket.data.userId })
-    }
-  })
+  // has neither field set, so leaveCurrentPresence is a no-op for it.
+  socket.on('disconnect', leaveCurrentPresence)
 }
