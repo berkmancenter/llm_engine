@@ -255,6 +255,21 @@ describe('conversation:join live presence', () => {
     })
     expect(socket.data.conversationId).toBe(otherConversation._id.toString())
   })
+
+  it('does not hang the join when resolving a display name fails — it still acks, just without live presence', async () => {
+    const { handlers, socket } = registerWithFakeSocket()
+    const userWithNoPseudonym = { _id: userOne._id, email: userOne.email, pseudonyms: [] }
+
+    const reply = (await joinAndWaitForCallback(handlers['conversation:join'], {
+      conversationId: conversation._id,
+      user: userWithNoPseudonym
+    })) as { intros: unknown[]; participants: unknown[] }
+
+    expect(reply.intros).toEqual(expect.any(Array))
+    expect(reply.participants).toEqual(expect.any(Array))
+    expect(socket.data.userId).toBeUndefined()
+    expect(broadcastParticipantJoinedSpy).not.toHaveBeenCalled()
+  })
 })
 
 /* Identity comes from socket.data, stamped by joinConversation above on a real (non-observer)

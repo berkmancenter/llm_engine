@@ -155,15 +155,30 @@ export default (io, socket) => {
     // joinConversation) — stamping identity only for a real join is what keeps it out of the
     // live roster below, with no separate observer check needed there.
     if (!observer) {
-      Object.assign(socket.data, {
-        userId: data.user._id.toString(),
-        displayName: resolveDisplayName(data.user, conversation).pseudonym,
-        conversationId: data.conversationId.toString()
-      })
-      await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
-        id: socket.data.userId,
-        name: socket.data.displayName
-      })
+      // resolveDisplayName throws for a useRealNames conversation the user hasn't registered a
+      // real name in yet — previously only reached on a member's very first join (gated behind
+      // ConversationMembership's firstJoin), but presence needs it on every join, including a
+      // returning member who was never required to have a real name just to reconnect and read.
+      // Degrade to skipping presence rather than letting the throw reach catchAsync: a bare
+      // socket.on registration gets no real `next`, so an uncaught error here would silently
+      // drop the ack and hang the client's join instead of failing it cleanly.
+      let displayName: string | undefined
+      try {
+        displayName = resolveDisplayName(data.user, conversation).pseudonym
+      } catch (err) {
+        logger.warn(`Could not resolve a display name for user ${data.user._id}, skipping live presence: ${err}`)
+      }
+      if (displayName) {
+        Object.assign(socket.data, {
+          userId: data.user._id.toString(),
+          displayName,
+          conversationId: data.conversationId.toString()
+        })
+        await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
+          id: socket.data.userId,
+          name: socket.data.displayName
+        })
+      }
     }
     const participants = await getConversationParticipants(io, conversationRoomId)
 
