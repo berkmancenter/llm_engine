@@ -10,6 +10,8 @@ import { Conversation, Topic } from '../../models/index.js'
 import { IChannel } from '../../types/index.types.js'
 import introduceOnce from '../../services/agentIntroduction.service.js'
 import isPreEventWindowOpen from '../../services/conversation.service/preEventWindow.js'
+import websocketGateway from '../websocketGateway.js'
+import { resolveDisplayName } from '../../services/user.service.js'
 
 /**
  * @param {boolean} [options.observer] - a shared screen gets the presentation greeting, built fresh
@@ -39,7 +41,54 @@ export async function collectChannelIntros(conversation, channelNames, user, { o
   }))
 }
 
+/**
+ * Who's currently in a conversation's bare room, deduped by userId so a person with two tabs
+ * open only counts once. Relies on `fetchSockets()` going through the cluster adapter (see
+ * SocketIO.evictFromAdminRooms for the existing precedent), so this reaches sockets held by
+ * other worker processes too — no separate counter/map to keep in sync across them.
+ */
+async function getConversationParticipants(io, roomId: string): Promise<{ id: string; name: string }[]> {
+  const sockets = await io.in(roomId).fetchSockets()
+  const byUserId = new Map<string, string>()
+  for (const s of sockets) {
+    if (s.data?.userId) byUserId.set(s.data.userId, s.data.displayName)
+  }
+  return [...byUserId].map(([id, name]) => ({ id, name }))
+}
+
 export default (io, socket) => {
+  /* Shared by an explicit conversation:leave, an implicit leave when the same socket joins a
+     different conversation without one, and disconnect — all three mean "this socket is no
+     longer present here" and must clean up identically. socket.leave() on a room the socket
+     isn't in (already left, or disconnect already dropped it) is a harmless no-op, so this is
+     always safe to call even when there's nothing to do (the userId/conversationId guard below
+     handles that case too).
+     Only broadcasts participant:left when no *other* socket of the same user is still in the
+     room — a person with two tabs open must not show as having left just because they closed
+     one of them. Async but never awaited by callers (including the synchronous, non-catchAsync
+     disconnect handler): every awaited step has its own catch, so nothing here ever rejects
+     unhandled regardless of whether a caller awaits it. */
+  const leaveCurrentPresence = async () => {
+    const { conversationId, userId } = socket.data
+    if (!conversationId || !userId) return
+    const roomId = getRoomId(conversationId)
+    socket.leave(roomId)
+    socket.leave(getAdminRoomId(conversationId))
+    Object.assign(socket.data, { userId: undefined, displayName: undefined, conversationId: undefined })
+
+    let stillPresentElsewhere = false
+    try {
+      const remainingSockets = await io.in(roomId).fetchSockets()
+      stillPresentElsewhere = remainingSockets.some((s) => s.id !== socket.id && s.data?.userId === userId)
+    } catch (err) {
+      logger.warn(`Could not check for other sockets of user ${userId} in conversation ${conversationId}: ${err}`)
+    }
+    if (stillPresentElsewhere) return
+
+    await websocketGateway
+      .broadcastParticipantLeft(conversationId, { id: userId })
+      .catch((err) => logger.warn(`Failed to broadcast participant:left for conversation ${conversationId}: ${err}`))
+  }
   const joinUser = catchAsync(async (data) => {
     logger.debug('Joining user via socket. UserId = %s', data.user._id)
     socket.join(data.user._id.toString())
@@ -93,6 +142,13 @@ export default (io, socket) => {
   const joinConversation = catchAsync(async (data, callback) => {
     const startedAt = Date.now()
     const observer = data.observer === true
+    // Implicit leave: a client switching conversations on the same socket without an
+    // intervening conversation:leave would otherwise leave a stale entry in the old
+    // conversation's roster forever (its own disconnect, whenever that eventually happens,
+    // only ever cleans up whatever conversationId is stamped *then* — this one, not the old one).
+    if (socket.data.conversationId && socket.data.conversationId !== data.conversationId.toString()) {
+      await leaveCurrentPresence()
+    }
     const conversation = await conversationService.joinConversation(data.conversationId.toString(), data.user, {
       observer
     })
@@ -107,6 +163,54 @@ export default (io, socket) => {
     const conversationRoomId = getRoomId(data.conversationId.toString())
     socket.join(conversationRoomId)
     joinAdminRoomIfAdmin(data)
+
+    // A shared-screen observer is not a participant, same as it's excluded from
+    // ConversationMembership's firstJoin welcome (see conversation.service/index.js's own
+    // joinConversation) — stamping identity only for a real join is what keeps it out of the
+    // live roster below, with no separate observer check needed there.
+    if (!observer) {
+      // resolveDisplayName throws for a useRealNames conversation the user hasn't registered a
+      // real name in yet — previously only reached on a member's very first join (gated behind
+      // ConversationMembership's firstJoin), but presence needs it on every join, including a
+      // returning member who was never required to have a real name just to reconnect and read.
+      // Degrade to skipping presence rather than letting the throw reach catchAsync: a bare
+      // socket.on registration gets no real `next`, so an uncaught error here would silently
+      // drop the ack and hang the client's join instead of failing it cleanly.
+      let displayName: string | undefined
+      try {
+        displayName = resolveDisplayName(data.user, conversation).pseudonym
+      } catch (err) {
+        logger.warn(`Could not resolve a display name for user ${data.user._id}, skipping live presence: ${err}`)
+      }
+      if (displayName) {
+        const userId = data.user._id.toString()
+        // Only broadcast participant:joined for this user's first active tab in this room — a
+        // second tab for the same person must not double-count them on anyone else's live total.
+        // Checked before stamping socket.data below, so this socket (already room-joined above,
+        // but with no userId yet) can't match itself here.
+        let alreadyPresentElsewhere = false
+        try {
+          const existingSockets = await io.in(conversationRoomId).fetchSockets()
+          alreadyPresentElsewhere = existingSockets.some((s) => s.data?.userId === userId)
+        } catch (err) {
+          logger.warn(`Could not check for other sockets of user ${userId} in conversation ${data.conversationId}: ${err}`)
+        }
+
+        Object.assign(socket.data, {
+          userId,
+          displayName,
+          conversationId: data.conversationId.toString()
+        })
+
+        if (!alreadyPresentElsewhere) {
+          await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
+            id: userId,
+            name: displayName
+          })
+        }
+      }
+    }
+    const participants = await getConversationParticipants(io, conversationRoomId)
 
     let intros: Awaited<ReturnType<typeof collectChannelIntros>> = []
     if (channels.length > 0) {
@@ -123,7 +227,7 @@ export default (io, socket) => {
         Date.now() - startedAt
       }ms`
     )
-    if (typeof callback === 'function') callback({ intros })
+    if (typeof callback === 'function') callback({ intros, participants })
   })
   /* A side-effect-free passcode check — unlike conversation:join/channel:join, never joins a
      room or generates agent intros, so it's safe to call once per incoming client rather than
@@ -156,6 +260,11 @@ export default (io, socket) => {
     logger.debug('Leaving conversation via socket. Room: %s', roomId)
     socket.leave(roomId)
     socket.leave(getAdminRoomId(data.conversationId.toString()))
+    // Only when this is actually the conversation presence is currently tracking for this socket
+    // — an unrelated/mismatched leave call must not broadcast or clear state for the wrong one.
+    if (socket.data.conversationId === data.conversationId.toString()) {
+      await leaveCurrentPresence()
+    }
   })
   socket.use(([event, args], next) => {
     logger.debug('Checking auth (JWT) for topic socket requests.')
@@ -172,4 +281,9 @@ export default (io, socket) => {
     logger.info('Socket disconnecting from topic.')
     socket.disconnect(true)
   })
+  // Identity comes from socket.data (stamped above in joinConversation), not from socket.rooms —
+  // socket.io already left every room by the time 'disconnect' fires, but socket.data survives
+  // that cleanup. A socket that never joined a conversation (or only ever joined as an observer)
+  // has neither field set, so leaveCurrentPresence is a no-op for it.
+  socket.on('disconnect', leaveCurrentPresence)
 }

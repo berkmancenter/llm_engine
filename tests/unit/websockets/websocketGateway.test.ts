@@ -112,4 +112,20 @@ describe('websocketGateway conversation broadcasts', () => {
       })
     })
   })
+
+  describe('participant:joined', () => {
+    test('broadcasts to the conversation room with the participant id and name', async () => {
+      await websocketGateway.broadcastParticipantJoined('conv-1', { id: 'user-1', name: 'Bold Aardvark' })
+
+      expect(broadcastSpy).toHaveBeenCalledWith('conv-1', 'participant:joined', { id: 'user-1', name: 'Bold Aardvark' })
+    })
+  })
+
+  describe('participant:left', () => {
+    test('broadcasts to the conversation room with just the participant id', async () => {
+      await websocketGateway.broadcastParticipantLeft('conv-1', { id: 'user-1' })
+
+      expect(broadcastSpy).toHaveBeenCalledWith('conv-1', 'participant:left', { id: 'user-1' })
+    })
+  })
 })

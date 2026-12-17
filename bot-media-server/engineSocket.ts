@@ -174,10 +174,19 @@ export function createEngineSocket(config: EngineSocketConfig, hooks: EngineSock
       })`
     )
     let acked = false
-    socket.emit('conversation:join', { conversationId, token: config.auth.getAccessToken(), channels }, (ack: unknown) => {
-      acked = true
-      log(`${conversationId} joined conversation ${JSON.stringify(ack)}`)
-    })
+    // observer: true — this is a server-side Zoom bridge, not a human viewer, so it should not
+    // count toward the live participant count or trigger membership/welcome side effects (the
+    // same reason a shared-screen socket passes it). This process discards the ack's `intros`
+    // entirely (see below), so observer's "presentation"-style intros vs. the normal ones makes
+    // no difference here either.
+    socket.emit(
+      'conversation:join',
+      { conversationId, token: config.auth.getAccessToken(), channels, observer: true },
+      (ack: unknown) => {
+        acked = true
+        log(`${conversationId} joined conversation ${JSON.stringify(ack)}`)
+      }
+    )
     setTimeout(() => {
       if (!acked) {
         log(
