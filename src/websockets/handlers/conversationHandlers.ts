@@ -58,22 +58,36 @@ async function getConversationParticipants(io, roomId: string): Promise<{ id: st
 
 export default (io, socket) => {
   /* Shared by an explicit conversation:leave, an implicit leave when the same socket joins a
-     different conversation without one, and disconnect — all three mean "this user is no longer
-     present here" and must broadcast/clean up identically. socket.leave() on a room the socket
+     different conversation without one, and disconnect — all three mean "this socket is no
+     longer present here" and must clean up identically. socket.leave() on a room the socket
      isn't in (already left, or disconnect already dropped it) is a harmless no-op, so this is
      always safe to call even when there's nothing to do (the userId/conversationId guard below
-     handles that case too). Never awaited by callers: broadcastParticipantLeft's own rejection
-     is caught here so a transient broadcast failure can never surface as an unhandled rejection
-     (this runs from the synchronous, non-catchAsync disconnect handler too). */
-  const leaveCurrentPresence = () => {
+     handles that case too).
+     Only broadcasts participant:left when no *other* socket of the same user is still in the
+     room — a person with two tabs open must not show as having left just because they closed
+     one of them. Async but never awaited by callers (including the synchronous, non-catchAsync
+     disconnect handler): every awaited step has its own catch, so nothing here ever rejects
+     unhandled regardless of whether a caller awaits it. */
+  const leaveCurrentPresence = async () => {
     const { conversationId, userId } = socket.data
     if (!conversationId || !userId) return
-    socket.leave(getRoomId(conversationId))
+    const roomId = getRoomId(conversationId)
+    socket.leave(roomId)
     socket.leave(getAdminRoomId(conversationId))
-    websocketGateway
+    Object.assign(socket.data, { userId: undefined, displayName: undefined, conversationId: undefined })
+
+    let stillPresentElsewhere = false
+    try {
+      const remainingSockets = await io.in(roomId).fetchSockets()
+      stillPresentElsewhere = remainingSockets.some((s) => s.id !== socket.id && s.data?.userId === userId)
+    } catch (err) {
+      logger.warn(`Could not check for other sockets of user ${userId} in conversation ${conversationId}: ${err}`)
+    }
+    if (stillPresentElsewhere) return
+
+    await websocketGateway
       .broadcastParticipantLeft(conversationId, { id: userId })
       .catch((err) => logger.warn(`Failed to broadcast participant:left for conversation ${conversationId}: ${err}`))
-    Object.assign(socket.data, { userId: undefined, displayName: undefined, conversationId: undefined })
   }
   const joinUser = catchAsync(async (data) => {
     logger.debug('Joining user via socket. UserId = %s', data.user._id)
@@ -133,7 +147,7 @@ export default (io, socket) => {
     // conversation's roster forever (its own disconnect, whenever that eventually happens,
     // only ever cleans up whatever conversationId is stamped *then* — this one, not the old one).
     if (socket.data.conversationId && socket.data.conversationId !== data.conversationId.toString()) {
-      leaveCurrentPresence()
+      await leaveCurrentPresence()
     }
     const conversation = await conversationService.joinConversation(data.conversationId.toString(), data.user, {
       observer
@@ -169,15 +183,31 @@ export default (io, socket) => {
         logger.warn(`Could not resolve a display name for user ${data.user._id}, skipping live presence: ${err}`)
       }
       if (displayName) {
+        const userId = data.user._id.toString()
+        // Only broadcast participant:joined for this user's first active tab in this room — a
+        // second tab for the same person must not double-count them on anyone else's live total.
+        // Checked before stamping socket.data below, so this socket (already room-joined above,
+        // but with no userId yet) can't match itself here.
+        let alreadyPresentElsewhere = false
+        try {
+          const existingSockets = await io.in(conversationRoomId).fetchSockets()
+          alreadyPresentElsewhere = existingSockets.some((s) => s.data?.userId === userId)
+        } catch (err) {
+          logger.warn(`Could not check for other sockets of user ${userId} in conversation ${data.conversationId}: ${err}`)
+        }
+
         Object.assign(socket.data, {
-          userId: data.user._id.toString(),
+          userId,
           displayName,
           conversationId: data.conversationId.toString()
         })
-        await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
-          id: socket.data.userId,
-          name: socket.data.displayName
-        })
+
+        if (!alreadyPresentElsewhere) {
+          await websocketGateway.broadcastParticipantJoined(data.conversationId.toString(), {
+            id: userId,
+            name: displayName
+          })
+        }
       }
     }
     const participants = await getConversationParticipants(io, conversationRoomId)
@@ -233,7 +263,7 @@ export default (io, socket) => {
     // Only when this is actually the conversation presence is currently tracking for this socket
     // — an unrelated/mismatched leave call must not broadcast or clear state for the wrong one.
     if (socket.data.conversationId === data.conversationId.toString()) {
-      leaveCurrentPresence()
+      await leaveCurrentPresence()
     }
   })
   socket.use(([event, args], next) => {

@@ -31,12 +31,18 @@ afterEach(() => {
   broadcastParticipantLeftSpy.mockRestore()
 })
 
-// `participantSockets` stands in for whatever fetchSockets() would return for the room —
-// each entry's shape mirrors a real (remote) socket's `.data`, since getConversationParticipants
-// only ever reads that.
-const registerWithFakeSocket = (participantSockets: { data?: { userId?: string; displayName?: string } }[] = []) => {
+// `participantSockets` stands in for whatever fetchSockets() would return for the room, i.e.
+// every OTHER socket already in it — each entry's shape mirrors a real (remote) socket's `.id`/
+// `.data`, since getConversationParticipants and the multi-tab presence checks only ever read
+// those. Each gets a distinct default id (never matching the joining socket's own 'self') so the
+// `s.id !== socket.id` self-exclusion filters in the real code behave the same as they would
+// against genuinely distinct real sockets.
+const registerWithFakeSocket = (
+  participantSockets: { id?: string; data?: { userId?: string; displayName?: string } }[] = []
+) => {
   const handlers: Record<string, (...args: unknown[]) => unknown> = {}
   const socket = {
+    id: 'self',
     data: {} as Record<string, unknown>,
     join: jest.fn(),
     leave: jest.fn(),
@@ -46,9 +52,10 @@ const registerWithFakeSocket = (participantSockets: { data?: { userId?: string; 
       handlers[event] = handler
     }
   }
+  const sockets = participantSockets.map((s, i) => ({ id: s.id ?? `other-${i}`, data: s.data }))
   const io = {
     in: jest.fn().mockReturnValue({
-      fetchSockets: jest.fn<() => Promise<typeof participantSockets>>().mockResolvedValue(participantSockets)
+      fetchSockets: jest.fn<() => Promise<typeof sockets>>().mockResolvedValue(sockets)
     })
   }
   registerConversationHandlers(io, socket)
@@ -232,6 +239,19 @@ describe('conversation:join live presence', () => {
     expect(reply.participants).toHaveLength(2)
   })
 
+  it('does not broadcast participant:joined for a second tab of a user already present in the room', async () => {
+    const { handlers, socket } = registerWithFakeSocket([
+      { data: { userId: userOne._id.toString(), displayName: 'Bold Aardvark' } }
+    ])
+
+    await joinAndWaitForCallback(handlers['conversation:join'], { conversationId: conversation._id, user })
+
+    // Still stamps this socket's own identity — its own later leave/disconnect needs it to
+    // correctly decide whether any *other* socket of this user remains.
+    expect(socket.data.userId).toBe(userOne._id.toString())
+    expect(broadcastParticipantJoinedSpy).not.toHaveBeenCalled()
+  })
+
   it('implicitly leaves the previous conversation when the same socket joins a different one without an explicit leave', async () => {
     const otherConversation = await Conversation.create({
       name: 'Other presence room',
@@ -275,11 +295,11 @@ describe('conversation:join live presence', () => {
 /* Identity comes from socket.data, stamped by joinConversation above on a real (non-observer)
    join — this only covers the disconnect handler's own behavior given whatever ended up there. */
 describe('disconnect', () => {
-  it('broadcasts participant:left for a socket that joined a conversation', () => {
+  it('broadcasts participant:left for a socket that joined a conversation', async () => {
     const { handlers, socket } = registerWithFakeSocket()
     Object.assign(socket.data, { conversationId: 'conv-1', userId: 'user-1' })
 
-    handlers.disconnect()
+    await handlers.disconnect()
 
     expect(broadcastParticipantLeftSpy).toHaveBeenCalledWith('conv-1', { id: 'user-1' })
   })
@@ -301,6 +321,19 @@ describe('disconnect', () => {
     handlers.disconnect()
 
     expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not broadcast when another socket of the same user is still in the room', async () => {
+    const { handlers, socket, io } = registerWithFakeSocket([{ data: { userId: 'user-1', displayName: 'Bold Aardvark' } }])
+    Object.assign(socket.data, { conversationId: 'conv-1', userId: 'user-1' })
+
+    await handlers.disconnect()
+
+    expect(io.in).toHaveBeenCalledWith(getRoomId('conv-1'))
+    expect(broadcastParticipantLeftSpy).not.toHaveBeenCalled()
+    // Still cleans up this socket's own leave/data, independent of the broadcast decision.
+    expect(socket.leave).toHaveBeenCalledWith(getRoomId('conv-1'))
+    expect(socket.data.userId).toBeUndefined()
   })
 
   /* disconnect is a synchronous, non-catchAsync socket.io event handler with no caller awaiting
