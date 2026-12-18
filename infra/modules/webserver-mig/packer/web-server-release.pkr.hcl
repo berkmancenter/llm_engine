@@ -116,6 +116,15 @@ source "googlecompute" "web_server_release" {
   machine_type = "e2-small"
   disk_size    = 20
 
+  # Default is 5m, which also bounds the wait for the image to finish
+  # registering after the build VM shuts down - too short for this image
+  # often enough to matter: GCP occasionally takes longer than that, Packer
+  # gives up and tries to delete the build disk, and by then GCP has
+  # already turned that same disk into the image, so the delete 400s with
+  # resourceInUseByAnotherResource. The image itself still finishes
+  # building; only Packer's bookkeeping treats the run as failed.
+  state_timeout = "20m"
+
   # Same org policy constraint as web-server-base.pkr.hcl.
   image_storage_locations = ["us-central1"]
 
