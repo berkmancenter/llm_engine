@@ -169,6 +169,24 @@ async function getSearchDomainResources(conversationId: string): Promise<SearchD
 }
 
 /**
+ * The includeDomains sentence to append to any web_search usage block, when this conversation has
+ * `searchDomain`-type resources configured. Shared between communityAssistant's registry-driven
+ * buildWebSearchPrompt below and eventAssistant's own bespoke web-search rules
+ * (buildEventAssistantToolSystemPrompt.ts), which has a hardcoded usage block rather than going
+ * through the tool registry's prompt builders. Returns '' when there's nothing to add.
+ */
+export async function buildSearchDomainGuidance(conversationId?: string): Promise<string> {
+  const domainResources = conversationId ? await getSearchDomainResources(conversationId) : []
+  if (domainResources.length === 0) return ''
+
+  return ` This conversation has designated site(s) especially relevant here: ${domainResources
+    .map((d) => `${d.hostname}${d.description ? ` (${d.description})` : ''}`)
+    .join(
+      ', '
+    )}. When a question is clearly about what one of these covers, pass its hostname as \`includeDomains\` to search just it — otherwise omit \`includeDomains\` for a wide-open search.`
+}
+
+/**
  * System prompt guidance for web_search. Frames it as a last resort after other tools, and — when
  * this conversation has `searchDomain`-type resources configured — tells the model it can scope a
  * search to just those via includeDomains, without losing the ability to search the open web for
@@ -176,15 +194,7 @@ async function getSearchDomainResources(conversationId: string): Promise<SearchD
  */
 export async function buildWebSearchPrompt(context?: { activeConversationId?: unknown }): Promise<string> {
   const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
-  const domainResources = conversationId ? await getSearchDomainResources(conversationId) : []
-  const domainGuidance =
-    domainResources.length > 0
-      ? ` This conversation has designated site(s) especially relevant here: ${domainResources
-          .map((d) => `${d.hostname}${d.description ? ` (${d.description})` : ''}`)
-          .join(
-            ', '
-          )}. When a question is clearly about what one of these covers, pass its hostname as \`includeDomains\` to search just it — otherwise omit \`includeDomains\` for a wide-open search.`
-      : ''
+  const domainGuidance = await buildSearchDomainGuidance(conversationId)
 
   return `**Web search:**
 Use \`web_search\` for general knowledge, current events, or anything the other available tools can't answer. Prefer other tools when the question clearly falls within their scope; for everything else, go to web search without exhausting irrelevant tools first. Cite sources inline — never state a fact from search results without attribution. Don't suggest the user check an external site without having searched it yourself first.${domainGuidance}`

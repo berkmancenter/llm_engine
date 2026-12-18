@@ -75,6 +75,12 @@ export interface EventAssistantToolPromptOptions {
   /** When true, appends VOICE_OUTPUT_RULES after all other sections so TTS constraints hard-override
    *  any conflicting citation or formatting guidance, including the web search URL mandate. */
   voiceOutput?: boolean
+  /** Appended to the web-search usage rules — see webSearch.ts's buildSearchDomainGuidance. */
+  searchDomainGuidance?: string
+  /** read_spreadsheet/read_live_page guidance (liveSheet/livePage resources), when either tool is
+   *  both configured and actually has a matching resource — see buildLiveSpreadsheetToolPrompt /
+   *  buildLivePageToolPrompt. */
+  liveResourceGuidance?: string
 }
 
 /**
@@ -93,9 +99,17 @@ export async function buildEventAssistantToolSystemPrompt(
   contextString: string,
   options: EventAssistantToolPromptOptions = {}
 ) {
-  const { hasWebSearch = true, series, today = new Date().toISOString().slice(0, 10), voiceOutput } = options
+  const {
+    hasWebSearch = true,
+    series,
+    today = new Date().toISOString().slice(0, 10),
+    voiceOutput,
+    searchDomainGuidance = '',
+    liveResourceGuidance = ''
+  } = options
   const ruleBlocks = [
-    hasWebSearch ? EVENT_ASSISTANT_TOOL_USAGE_RULES : '',
+    hasWebSearch ? `${EVENT_ASSISTANT_TOOL_USAGE_RULES}${searchDomainGuidance}` : '',
+    liveResourceGuidance,
     series ? await buildSeriesHistoryRules(series.name, today) : ''
   ]
     .filter(Boolean)

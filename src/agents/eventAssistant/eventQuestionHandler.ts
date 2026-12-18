@@ -11,6 +11,9 @@ import config from '../../config/config.js'
 import { getModelChat, classificationLLMPlatform, classificationLLMModel } from '../helpers/getModelChat.js'
 import { composeSystemPrompt } from '../helpers/promptComposer.js'
 import { getTools } from '../tools/registry.js'
+import { buildSearchDomainGuidance } from '../tools/webSearch.js'
+import { buildLiveSpreadsheetToolPrompt } from '../tools/liveSpreadsheet.js'
+import { buildLivePageToolPrompt } from '../tools/livePage.js'
 import { TopicRef } from '../tools/eventHistory.js'
 import Topic from '../../models/topic.model.js'
 import {
@@ -476,8 +479,13 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
   const channelType = isGroupChatMessage(userMessage?.channels) ? 'groupChat' : 'dm'
   const answerScope = this.conversation.behaviorPolicy?.channels?.[channelType]?.qaBehavior?.answerScope
 
-  // Get the appropriate templates based on personality setting
-  const templates = buildLLMTemplates(this.agentConfig?.botName, toolNames, answerScope, {
+  // Get the appropriate templates based on personality setting. Passes the *resolved* tool names
+  // (tools.map), not the configured list — some tools (read_spreadsheet, read_live_page) are
+  // self-gating on whether this conversation actually has a matching resource, so a configured
+  // name doesn't guarantee a usable tool. buildLLMTemplates' hasTools bias (answer directly vs.
+  // defer to the speaker) must reflect what the model can actually call, not what's listed.
+  const resolvedToolNames = tools.map((t) => t.name)
+  const templates = buildLLMTemplates(this.agentConfig?.botName, resolvedToolNames, answerScope, {
     hasMindMap: !this.conversation.platforms?.length || this.conversation.platforms.includes('nextspace'),
     hasMod: !!this.agentConfig?.moderatorSupport
   })
@@ -637,11 +645,27 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
   if (tools.length > 0) {
     logger.debug(`Responding with tools enabled: [${toolNames.join(', ')}], systemTemplate: ${templateType}`)
     const llm = await this.getLLM()
+    // These mirror communityAssistant's registry-driven tool guidance, but built directly since
+    // eventAssistant's system prompt is bespoke rather than going through buildToolsGuidance.
+    // Each is self-gating (empty/null when not configured or the conversation has no matching
+    // resource), so these calls are cheap no-ops for an event with none of this set up.
+    const conversationId = toolContext.activeConversationId as string
+    const searchDomainGuidance = hasWebSearch ? await buildSearchDomainGuidance(conversationId) : ''
+    const liveResourceGuidance = (
+      await Promise.all([
+        toolNames.includes('read_spreadsheet') ? buildLiveSpreadsheetToolPrompt(conversationId) : null,
+        toolNames.includes('read_live_page') ? buildLivePageToolPrompt(conversationId) : null
+      ])
+    )
+      .filter((section): section is string => Boolean(section))
+      .join('\n\n')
     const toolSystemPrompt = await buildEventAssistantToolSystemPrompt(systemTemplate, topic, contextString, {
       hasWebSearch,
       series: series ? { name: series.name } : undefined,
       today,
-      voiceOutput: options?.voiceOutput
+      voiceOutput: options?.voiceOutput,
+      searchDomainGuidance,
+      liveResourceGuidance
     })
     // The user mandate forces a web_search every uncertain turn — only relevant when web_search is
     // active. When series-history tools are also present, add a carve-out so the absolute web mandate
