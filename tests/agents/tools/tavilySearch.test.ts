@@ -47,6 +47,18 @@ describe('Tavily Search API Integration', () => {
       expect(Array.isArray(results)).toBe(true)
       expect(results.length).toBeGreaterThan(0)
     })
+
+    test('should include full page content when includeRawContent is set', async () => {
+      const results = await searchTavily({
+        query: 'Wikipedia artificial intelligence',
+        maxResults: 1,
+        includeRawContent: true
+      })
+
+      expect(results.length).toBeGreaterThan(0)
+      expect(typeof results[0].rawContent).toBe('string')
+      expect(results[0].rawContent!.length).toBeGreaterThan(0)
+    })
   })
 
   describe('searchTavily (no API key)', () => {

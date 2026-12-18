@@ -95,7 +95,32 @@ describe('Tool Registry', () => {
 
   test('buildToolsGuidance returns web_search prompt for web_search', async () => {
     const guidance = await buildToolsGuidance(['web_search'])
+    expect(guidance).toContain(await buildWebSearchPrompt())
     expect(guidance).toContain(buildWebSearchPrompt())
+  })
+
+  test('buildToolsGuidance passes a searchDomain resource through to the web_search prompt', async () => {
+    const user = await createUser('Web Search Domain Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Web Search Domain Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'searchDomain',
+            title: 'Our site',
+            url: 'example.org'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const guidance = await buildToolsGuidance(['web_search'], { activeConversationId: conversation._id.toString() })
+    expect(guidance).toContain('This conversation has designated site(s) especially relevant here: example.org')
   })
 
   test('buildToolsGuidance skips unknown tool names silently', async () => {

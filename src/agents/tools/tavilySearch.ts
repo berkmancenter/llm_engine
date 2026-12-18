@@ -70,7 +70,7 @@ async function fetchWithRetry(url: string, options: Parameters<typeof fetch>[1],
  * Conforms to the WebSearchResult contract so it can be used as a web search provider.
  */
 export async function searchTavily(params: TavilySearchParams): Promise<WebSearchResult[]> {
-  const { query, searchDepth = 'basic', maxResults = 5, includeDomains, excludeDomains } = params
+  const { query, searchDepth = 'basic', maxResults = 5, includeDomains, excludeDomains, includeRawContent } = params
 
   const { apiKey } = config.tavily
   if (!apiKey) {
@@ -90,6 +90,7 @@ export async function searchTavily(params: TavilySearchParams): Promise<WebSearc
 
   if (includeDomains && includeDomains.length > 0) body.include_domains = includeDomains
   if (excludeDomains && excludeDomains.length > 0) body.exclude_domains = excludeDomains
+  if (includeRawContent) body.include_raw_content = true
 
   logger.debug(`Tavily search: "${query}" (depth=${searchDepth}, max=${maxResults})`)
 
@@ -113,13 +114,14 @@ export async function searchTavily(params: TavilySearchParams): Promise<WebSearc
   }
 
   const data = (await response.json()) as {
-    results?: Array<{ title?: string; url?: string; content?: string; score?: number }>
+    results?: Array<{ title?: string; url?: string; content?: string; raw_content?: string | null; score?: number }>
   }
 
   const results: WebSearchResult[] = (data.results ?? []).map((r) => ({
     title: r.title ?? '',
     url: r.url ?? '',
     content: r.content ?? '',
+    rawContent: r.raw_content ?? undefined,
     score: r.score ?? 0
   }))
 

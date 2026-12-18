@@ -3,6 +3,7 @@ import { z } from 'zod'
 import config from '../../config/config.js'
 import logger from '../../config/logger.js'
 import { searchTavily } from './tavilySearch.js'
+import Conversation from '../../models/conversation.model.js'
 
 // ---------------------------------------------------------------------------
 // Abstract web search interface — any provider must conform to this contract
@@ -12,6 +13,7 @@ export interface WebSearchResult {
   title: string
   url: string
   content: string
+  rawContent?: string
   score: number
 }
 
@@ -20,6 +22,7 @@ export interface WebSearchParams {
   maxResults?: number
   includeDomains?: string[]
   excludeDomains?: string[]
+  includeRawContent?: boolean
 }
 
 type WebSearchProvider = (params: WebSearchParams) => Promise<WebSearchResult[]>
@@ -63,7 +66,8 @@ registerWebSearchProvider(
       query: params.query,
       maxResults: params.maxResults,
       includeDomains: params.includeDomains,
-      excludeDomains: params.excludeDomains
+      excludeDomains: params.excludeDomains,
+      includeRawContent: params.includeRawContent
     })
 )
 
@@ -71,11 +75,24 @@ registerWebSearchProvider(
 // LangChain tool — provider-agnostic
 // ---------------------------------------------------------------------------
 
+// A snippet is already short; raw content is a full page, so it gets its own, larger cap — but
+// still bounded, since includeRawContent can apply to every result in the same call.
+const MAX_RAW_CONTENT_CHARS = 6_000
+
+function formatResult(r: WebSearchResult, i: number): string {
+  const rawContent = r.rawContent
+    ? `\nFull page content: ${
+        r.rawContent.length > MAX_RAW_CONTENT_CHARS ? `${r.rawContent.slice(0, MAX_RAW_CONTENT_CHARS)}…` : r.rawContent
+      }`
+    : ''
+  return `[${i + 1}] ${r.title}\nURL: ${r.url}\n${r.content}${rawContent}`
+}
+
 export const webSearchTool = tool(
-  async ({ query, maxResults, includeDomains, excludeDomains }) => {
-    const results = await searchWeb({ query, maxResults, includeDomains, excludeDomains })
+  async ({ query, maxResults, includeDomains, excludeDomains, includeRawContent }) => {
+    const results = await searchWeb({ query, maxResults, includeDomains, excludeDomains, includeRawContent })
     if (results.length === 0) return 'No results found.'
-    return results.map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\n${r.content}`).join('\n\n')
+    return results.map(formatResult).join('\n\n')
   },
   {
     name: 'web_search',
@@ -98,15 +115,70 @@ export const webSearchTool = tool(
         .array(z.string())
         .optional()
         .describe('Optional list of domains to restrict search to, e.g. ["arxiv.org", "nature.com"].'),
-      excludeDomains: z.array(z.string()).optional().describe('Optional list of domains to exclude from search results.')
+      excludeDomains: z.array(z.string()).optional().describe('Optional list of domains to exclude from search results.'),
+      includeRawContent: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Set true to get each result's full page content in addition to its snippet — use this when a short snippet " +
+            "likely won't have the specific detail you need (an exact time, a link, a full description), not for routine " +
+            'queries where a snippet is enough.'
+        )
     })
   }
 )
 
+function hostnameOf(value: string): string {
+  try {
+    return new URL(value).hostname
+  } catch {
+    try {
+      return new URL(`https://${value}`).hostname
+    } catch {
+      return value
+    }
+  }
+}
+
+interface SearchDomainResource {
+  hostname: string
+  description?: string
+}
+
 /**
- * System prompt guidance for web_search. Frames it as a last resort after other tools.
+ * This conversation's `searchDomain`-type resources — a single-event conversation can designate whatever third-party domains are
+ * relevant to that event's topic (e.g. a specific journal or agency), unrelated to any site the
+ * community itself runs. Each resource's `url` can be a bare domain or a full URL; either way
+ * this reduces it to a hostname, which is what Tavily's includeDomains expects.
  */
-export function buildWebSearchPrompt(): string {
+async function getSearchDomainResources(conversationId: string): Promise<SearchDomainResource[]> {
+  const conversation = await Conversation.findById(conversationId)
+    .select('resources.type resources.url resources.description')
+    .lean()
+  return (conversation?.resources ?? [])
+    .filter((r) => r.type === 'searchDomain' && r.url)
+    .map((r) => ({ hostname: hostnameOf(r.url!), description: r.description }))
+}
+
+/**
+ * System prompt guidance for web_search. Frames it as a last resort after other tools, and — when
+ * this conversation has `searchDomain`-type resources configured — tells the model it can scope a
+ * search to just those via includeDomains, without losing the ability to search the open web for
+ * anything else.
+ */
+export async function buildWebSearchPrompt(context?: { activeConversationId?: unknown }): Promise<string> {
+  const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
+  const domainResources = conversationId ? await getSearchDomainResources(conversationId) : []
+  const domainGuidance =
+    domainResources.length > 0
+      ? ` This conversation has designated site(s) especially relevant here: ${domainResources
+          .map((d) => `${d.hostname}${d.description ? ` (${d.description})` : ''}`)
+          .join(
+            ', '
+          )}. When a question is clearly about what one of these covers, pass its hostname as \`includeDomains\` to search just it — otherwise omit \`includeDomains\` for a wide-open search.`
+      : ''
+
   return `**Web search:**
-Use \`web_search\` for general knowledge, current events, or anything the other available tools can't answer. Prefer other tools when the question clearly falls within their scope; for everything else, go to web search without exhausting irrelevant tools first. Cite sources inline — never state a fact from search results without attribution. Don't suggest the user check an external site without having searched it yourself first.`
+Use \`web_search\` for general knowledge, current events, or anything the other available tools can't answer. Prefer other tools when the question clearly falls within their scope; for everything else, go to web search without exhausting irrelevant tools first. Cite sources inline — never state a fact from search results without attribution. Don't suggest the user check an external site without having searched it yourself first.${domainGuidance}`
 }

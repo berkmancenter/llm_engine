@@ -105,7 +105,7 @@ export function listRegisteredTools(): string[] {
 
 registerTool('tavily_search', () => webSearchTool)
 registerTool('web_search', () => webSearchTool)
-registerToolPrompt('web_search', () => buildWebSearchPrompt())
+registerToolPrompt('web_search', (context) => buildWebSearchPrompt(context))
 registerTool('search_semantic_scholar', () => searchSemanticScholarTool)
 registerTool('get_semantic_scholar_recommendations', () => getSemanticScholarRecommendationsTool)
 
