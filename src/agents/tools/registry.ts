@@ -8,6 +8,7 @@ import { bkcArchiveWikiTools, buildArchiveWikiToolsPrompt } from './bkcArchiveWi
 import createMemberBioTools, { buildMemberBioToolsPrompt } from './memberBios.js'
 import createResourceSearchTools, { buildResourceSearchToolsPrompt } from './resourceSearch.js'
 import createOpenThreadsTools from './openThreads.js'
+import createLiveSpreadsheetTools, { buildLiveSpreadsheetToolPrompt } from './liveSpreadsheet.js'
 import createLivePageTools, { buildLivePageToolPrompt } from './livePage.js'
 
 /**
@@ -162,6 +163,19 @@ registerTool('resource_search', (context) => {
   return createResourceSearchTools({ conversationId })
 })
 registerToolPrompt('resource_search', (context) => buildResourceSearchToolsPrompt(context))
+
+// Reads this conversation's liveSheet/livePage-type resources on demand, fresh each call —
+// resolves to no tool at all when the conversation has no matching resource. See
+// agents/tools/liveSpreadsheet.ts and livePage.ts.
+registerTool('read_spreadsheet', (context) => {
+  const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
+  if (!conversationId) return []
+  return createLiveSpreadsheetTools(conversationId)
+})
+registerToolPrompt('read_spreadsheet', (context) => {
+  const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
+  return buildLiveSpreadsheetToolPrompt(conversationId)
+})
 
 registerTool('read_live_page', (context) => {
   const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined

@@ -192,7 +192,7 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
     }
 
     const contentType = response.headers.get('content-type') ?? ''
-    if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) {
+    if (!/text\/html|application\/xhtml\+xml|text\/csv/i.test(contentType)) {
       logger.warn(`fetchUrlSafely: rejected content-type "${contentType}" for ${currentUrl}`)
       return null
     }
@@ -205,11 +205,11 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
 }
 
 /**
- * Fetches a fully user-controlled URL for the resource-enrichment feature, with SSRF
- * protections (scheme allowlist, a DNS-rebinding-proof IP-range check pinned to the exact
- * address connected to — re-applied on every redirect hop since each is a new connection, size
- * cap, timeout, content-type check). Never throws — any failure degrades to `null`, since a
- * resource save must never fail just because a URL couldn't be fetched.
+ * Fetches a fully user-controlled URL (HTML or CSV), with SSRF protections (scheme allowlist, a
+ * DNS-rebinding-proof IP-range check pinned to the exact address connected to — re-applied on
+ * every redirect hop since each is a new connection, size cap, timeout, content-type check).
+ * Never throws — any failure degrades to `null`, so a caller can treat it as "nothing to show"
+ * rather than a hard error.
  */
 export default async function fetchUrlSafely(rawUrl: string): Promise<string | null> {
   try {

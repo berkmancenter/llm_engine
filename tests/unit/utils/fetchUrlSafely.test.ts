@@ -169,7 +169,7 @@ describe('fetchUrlSafely', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('rejects a non-HTML content type', async () => {
+  it('rejects a non-HTML, non-CSV content type', async () => {
     jest
       .spyOn(global, 'fetch')
       .mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
@@ -177,6 +177,16 @@ describe('fetchUrlSafely', () => {
     const result = await fetchUrlSafely('https://example.com/api')
 
     expect(result).toBeNull()
+  })
+
+  it('accepts a text/csv content type', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response('a,b\n1,2', { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8' } }))
+
+    const result = await fetchUrlSafely('https://docs.google.com/spreadsheets/d/abc/export?format=csv')
+
+    expect(result).toBe('a,b\n1,2')
   })
 
   it('rejects an oversized response', async () => {
