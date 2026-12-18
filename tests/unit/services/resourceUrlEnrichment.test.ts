@@ -282,6 +282,71 @@ describe('resourceService.enrichResourceIfUrlChanged (via updateResources gating
     expect(reconciled[0].fileName).toBeUndefined()
   })
 
+  it('derives a fallback title for an untitled non-static resource, without fetching it', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://sheets.google.com/abc' }), type: 'liveSheet' }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('sheets.google.com/abc')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('extracts a real title/description for an untitled livePage resource, without caching a fileName', async () => {
+    mockFetchUrlSafely.mockResolvedValue(STATIC_PAGE_HTML)
+    mockGetChatPromptResponse.mockResolvedValue({
+      title: 'Community FAQ',
+      description: 'Answers to common questions about this event.'
+    })
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://docs.google.com/document/d/doc-123/edit' }), type: 'livePage' }]
+    )
+
+    expect(mockFetchUrlSafely).toHaveBeenCalledWith('https://docs.google.com/document/d/doc-123/export?format=html')
+    expect(reconciled[0].title).toBe('Community FAQ')
+    expect(reconciled[0].description).toBe('Answers to common questions about this event.')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('does not re-fetch a livePage resource that already has a title and description', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [
+        {
+          ...baseResource({
+            url: 'https://docs.google.com/document/d/doc-123/edit',
+            title: 'Code of Conduct',
+            description: 'Community guidelines'
+          }),
+          type: 'livePage'
+        }
+      ]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('Code of Conduct')
+    expect(reconciled[0].description).toBe('Community guidelines')
+  })
+
+  it('falls back to a derived title for an untitled livePage resource when the fetch fails', async () => {
+    mockFetchUrlSafely.mockResolvedValue(null)
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://docs.google.com/document/d/doc-123/edit' }), type: 'livePage' }]
+    )
+
+    expect(reconciled[0].title).toBe('docs.google.com/document/d/doc-123/edit')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
   it('drops a stale cached fileName — and deletes the cache file — when switching a resource away from static', async () => {
     const existingId = new (await import('mongoose')).default.Types.ObjectId()
     const existing = baseResource({ _id: existingId, title: 'Was Static', fileName: `${existingId}.url.txt` })

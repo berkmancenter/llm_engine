@@ -15,6 +15,7 @@ import websocketGateway from '../websockets/websocketGateway.js'
 import ApiError from '../utils/ApiError.js'
 import fetchUrlSafely from '../utils/fetchUrlSafely.js'
 import htmlToPlainText from '../utils/htmlToPlainText.js'
+import { getLivePageContext } from '../agents/tools/livePage.js'
 import { Resource } from '../types/index.types.js'
 
 const resourceSummarySchema = z.object({
@@ -236,6 +237,30 @@ export async function backfillPdfMetadata(
   logger.info(`resource.service: backfilled metadata for resource ${resourceId}: ${Object.keys(fields).join(', ')}`)
 }
 
+function withFallbackTitle(resource: Resource): Resource {
+  return !resource.title && resource.url ? { ...resource, title: deriveFallbackTitle(resource.url) } : resource
+}
+
+/**
+ * One-time title/description fill-in for a `livePage` resource, reusing the exact fetch
+ * read_live_page itself does (agents/tools/livePage.ts's getLivePageContext — a Google Docs
+ * export, or Tavily Extract for anything else) and the same metadata-extraction LLM call a
+ * static resource gets.
+ */
+async function enrichLivePageResource(resource: Resource): Promise<Resource> {
+  if (!resource.url || (resource.title && resource.description)) return withFallbackTitle(resource)
+
+  const content = await getLivePageContext(resource.url)
+  if (content.length < MIN_EXTRACTED_TEXT_CHARS) return withFallbackTitle(resource)
+
+  const metadata = await extractResourceMetadata(content)
+  return {
+    ...resource,
+    title: resource.title || metadata?.title || deriveFallbackTitle(resource.url),
+    description: resource.description || metadata?.description
+  }
+}
+
 /**
  * Enriches `resource` via enrichUrlResource when it's new or its `url` changed from `existing`
  * (the matched prior version, if any) — gates the expensive fetch+LLM work so it only runs once
@@ -258,10 +283,18 @@ async function enrichResourceIfUrlChanged(
   // also keeps updateResources' "nothing changed, carry the old fileName forward" reconciliation
   // from treating the stale cache as current.
   if (resource.type && resource.type !== 'static') {
+    // Joi allows an empty title when a url is present, same as a static resource — but a static
+    // resource gets its fallback title from enrichUrlResource below, which this branch skips
+    // entirely. Without deriving one here too, an untitled liveSheet/livePage/searchDomain
+    // resource sails past Joi and fails at the Mongoose schema's required: true on save. A
+    // A livePage resource gets a real title/description via enrichLivePageResource instead of
+    // just the bare hostname fallback; liveSheet (tabular CSV, not prose) and searchDomain (a
+    // domain, not a specific page) aren't a good fit for that and just get the plain fallback.
+    const titled = resource.type === 'livePage' ? await enrichLivePageResource(resource) : withFallbackTitle(resource)
     if (existing?.fileName) {
-      return { ...resource, fileName: undefined }
+      return { ...titled, fileName: undefined }
     }
-    return resource
+    return titled
   }
   if (!resource.url) {
     /* Dropping a url (with no PDF taking its place) has to also drop whatever was cached from the
