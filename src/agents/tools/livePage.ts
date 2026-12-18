@@ -15,9 +15,19 @@ const MAX_CONTEXT_CHARS = 8_000
  * Google serves to any browser, so no API key or service account is needed, and content
  * extraction can reuse the exact fetchUrlSafely + htmlToPlainText pipeline a static URL resource
  * already goes through. Returns null for any other URL, which falls back to Tavily Extract below.
+ * Checks the actual hostname (not just a path substring) so e.g. https://evil.example/document/d/x
+ * isn't misidentified as a Google Doc.
  */
 function googleDocsExportUrl(url: string): string | null {
-  const match = url.match(/\/document\/d\/([a-zA-Z0-9_-]+)/)
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.hostname !== 'docs.google.com') return null
+
+  const match = parsed.pathname.match(/\/document\/d\/([a-zA-Z0-9_-]+)/)
   return match ? `https://docs.google.com/document/d/${encodeURIComponent(match[1])}/export?format=html` : null
 }
 

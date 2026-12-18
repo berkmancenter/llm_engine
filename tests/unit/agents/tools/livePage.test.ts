@@ -65,6 +65,16 @@ describe('getLivePageContext', () => {
     expect(result).toBe('Be excellent to each other.')
   })
 
+  test('does not mistake a non-Google-Docs URL containing "/document/d/" for a Google Doc', async () => {
+    mockExtractTavily.mockResolvedValue('Extracted content.')
+
+    const result = await getLivePageContext('https://evil.example/document/d/doc-123/edit')
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(mockExtractTavily).toHaveBeenCalledWith('https://evil.example/document/d/doc-123/edit')
+    expect(result).toBe('Extracted content.')
+  })
+
   test('returns an empty string when the Google Docs fetch fails', async () => {
     mockFetchUrlSafely.mockResolvedValue(null)
 
