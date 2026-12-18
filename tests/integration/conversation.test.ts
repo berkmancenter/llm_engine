@@ -769,6 +769,73 @@ describe('Conversation routes', () => {
       expect(getResp.body.resources).toHaveLength(1)
       expect(getResp.body.resources[0].fileName).toBeUndefined()
     })
+
+    test('should persist a resource type and default it to static when omitted', async () => {
+      const resp = await request(app)
+        .post(`/v1/conversations`)
+        .set('Authorization', `Bearer ${userOneAccessToken}`)
+        .send({
+          name: 'Conversation With Typed Resources',
+          topicId: publicTopic._id.toString(),
+          resources: [
+            {
+              source: 'speaker',
+              category: 'referenced',
+              type: 'liveSheet',
+              title: 'Event Schedule',
+              url: 'https://docs.google.com/spreadsheets/d/sheet-123/edit',
+              participantVisible: false
+            },
+            {
+              source: 'speaker',
+              category: 'required',
+              title: 'Introduction to AI',
+              participantVisible: true
+            }
+          ]
+        })
+        .expect(httpStatus.CREATED)
+
+      const conversationId = resp.body.id
+
+      // A non-static type skips enrichUrlResource entirely, so this persists without ever
+      // fetching the url — the same reason this test needs no fetchUrlSafely mock.
+      const getResp = await request(app)
+        .get(`/v1/conversations/${conversationId}`)
+        .set('Authorization', `Bearer ${userOneAccessToken}`)
+        .expect(httpStatus.OK)
+
+      expect(getResp.body.resources).toHaveLength(2)
+      expect(getResp.body.resources[0].type).toBe('liveSheet')
+      // Confirms the Mongoose schema default actually applies through the real save/read path,
+      // not just when a document is constructed in memory.
+      expect(getResp.body.resources[1].type).toBe('static')
+
+      const dbConversation = await Conversation.findById(conversationId)
+      expect(dbConversation?.resources[0].type).toBe('liveSheet')
+      expect(dbConversation?.resources[0].fileName).toBeUndefined()
+      expect(dbConversation?.resources[1].type).toBe('static')
+    })
+
+    test('should reject a resource with an unrecognized type', async () => {
+      await request(app)
+        .post(`/v1/conversations`)
+        .set('Authorization', `Bearer ${userOneAccessToken}`)
+        .send({
+          name: 'Conversation With Invalid Resource Type',
+          topicId: publicTopic._id.toString(),
+          resources: [
+            {
+              source: 'speaker',
+              category: 'referenced',
+              type: 'not-a-real-type',
+              title: 'Bad Resource',
+              participantVisible: true
+            }
+          ]
+        })
+        .expect(httpStatus.BAD_REQUEST)
+    })
   })
   describe('POST /v1/conversations/from-type', () => {
     test('should return 201 and create conversation from type with all required fields', async () => {

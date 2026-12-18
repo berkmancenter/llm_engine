@@ -269,6 +269,36 @@ describe('resourceService.enrichResourceIfUrlChanged (via updateResources gating
 
     expect(reconciled[0].fileName).toBe(`${existingId}.pdf`)
   })
+
+  it('does not enrich a non-static resource, even with a url', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: 'Live Schedule' }), type: 'liveSheet' }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('Live Schedule')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('drops a stale cached fileName — and deletes the cache file — when switching a resource away from static', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({ _id: existingId, title: 'Was Static', fileName: `${existingId}.url.txt` })
+    const dir = path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${existingId}.url.txt`), 'stale cached text')
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Was Static', type: 'liveSheet' }), id: existingId.toString() }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].fileName).toBeUndefined()
+    expect(fs.existsSync(path.join(dir, `${existingId}.url.txt`))).toBe(false)
+  })
 })
 
 describe('backfillPdfMetadata', () => {

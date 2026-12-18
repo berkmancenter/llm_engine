@@ -9,6 +9,7 @@ const goalsSchema = Joi.array().items(Joi.string().valid(...listGoalIds()))
 const resourceSchema = Joi.object().keys({
   source: Joi.string().valid('speaker', 'ai').required(),
   category: Joi.string().valid('required', 'referenced', 'suggested').required(),
+  type: Joi.string().valid('static', 'liveSheet', 'livePage', 'searchDomain'),
   // Optional at this layer: a client submitting a URL-only resource won't have a title yet
   // (resource.service's enrichUrlResource derives one before the document is persisted).
   // The Mongoose schema keeps title required as the DB-layer backstop.

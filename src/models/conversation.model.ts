@@ -21,6 +21,7 @@ type ConversationModel = Model<IConversation, Record<string, never>, Conversatio
 const resourceSchema = new mongoose.Schema<Resource>({
   source: { type: String, enum: ['speaker', 'ai'], required: true },
   category: { type: String, enum: ['required', 'referenced', 'suggested'], required: true },
+  type: { type: String, enum: ['static', 'liveSheet', 'livePage', 'searchDomain'], default: 'static' },
   title: { type: String, required: true },
   authors: { type: [String] },
   year: { type: String },

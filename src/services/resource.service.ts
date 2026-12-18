@@ -248,6 +248,18 @@ async function enrichResourceIfUrlChanged(
   resource: Resource,
   existing?: Resource
 ): Promise<Resource> {
+  // Only a 'static' resource (the default) goes through fetch/cache/embed — a liveSheet, livePage,
+  // or searchDomain resource is read fresh by its own tool at query time instead (see
+  // agents/tools/liveSpreadsheet.ts, livePage.ts, webSearch.ts). Switching a resource away
+  // from 'static' has to drop whatever enrichUrlResource cached for it before, the same way
+  // dropping a url does below — otherwise updateResources' "nothing changed, carry the old
+  // fileName forward" reconciliation would keep treating the stale cache as current.
+  if (resource.type && resource.type !== 'static') {
+    if (existing?.fileName && !existing.fileName.endsWith('.pdf')) {
+      return { ...resource, fileName: undefined }
+    }
+    return resource
+  }
   if (!resource.url) {
     /* Dropping a url (with no PDF taking its place) has to also drop whatever was cached from the
        old one — otherwise updateResources' "nothing changed, carry the old fileName forward"
