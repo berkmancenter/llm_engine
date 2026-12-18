@@ -8,6 +8,7 @@ import { bkcArchiveWikiTools, buildArchiveWikiToolsPrompt } from './bkcArchiveWi
 import createMemberBioTools, { buildMemberBioToolsPrompt } from './memberBios.js'
 import createResourceSearchTools, { buildResourceSearchToolsPrompt } from './resourceSearch.js'
 import createOpenThreadsTools from './openThreads.js'
+import createLivePageTools, { buildLivePageToolPrompt } from './livePage.js'
 
 /**
  * A factory that returns one or more LangChain tools, optionally async.
@@ -161,6 +162,16 @@ registerTool('resource_search', (context) => {
   return createResourceSearchTools({ conversationId })
 })
 registerToolPrompt('resource_search', (context) => buildResourceSearchToolsPrompt(context))
+
+registerTool('read_live_page', (context) => {
+  const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
+  if (!conversationId) return []
+  return createLivePageTools(conversationId)
+})
+registerToolPrompt('read_live_page', (context) => {
+  const conversationId = typeof context?.activeConversationId === 'string' ? context.activeConversationId : undefined
+  return buildLivePageToolPrompt(conversationId)
+})
 
 // Open threads each past conversation's stop-time extraction flagged as worth revisiting (see
 // lifecycle.ts), falling back to a live equivalent over this conversation's own group chat

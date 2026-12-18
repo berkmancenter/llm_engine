@@ -23,6 +23,7 @@ describe('Tool Registry', () => {
     expect(registered).toContain('bkc_archive_wiki')
     expect(registered).toContain('member_bios')
     expect(registered).toContain('resource_search')
+    expect(registered).toContain('read_live_page')
   })
 
   test('should resolve web_search to tool instance', async () => {
@@ -148,6 +149,36 @@ describe('Tool Registry', () => {
   test('resource_search factory returns empty array without activeConversationId in context', async () => {
     const tools = await getTools(['resource_search'], {})
     expect(tools).toHaveLength(0)
+  })
+
+  test('read_live_page factory returns empty array without activeConversationId in context', async () => {
+    const tools = await getTools(['read_live_page'])
+    expect(tools).toHaveLength(0)
+  })
+
+  test('read_live_page factory resolves to a tool instance when a livePage resource is configured', async () => {
+    const user = await createUser('Page Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Page Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'livePage',
+            title: 'Code of Conduct',
+            url: 'https://docs.google.com/document/d/doc-123/edit'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const tools = await getTools(['read_live_page'], { activeConversationId: conversation._id.toString() })
+    expect(tools).toHaveLength(1)
+    expect(tools[0].name).toBe('read_live_page')
   })
 
   test('open_threads factory returns list_open_threads when topicIds is provided', async () => {

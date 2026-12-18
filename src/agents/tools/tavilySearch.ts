@@ -3,6 +3,7 @@ import logger from '../../config/logger.js'
 import type { WebSearchResult, WebSearchParams } from './webSearch.js'
 
 const TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
+const TAVILY_EXTRACT_URL = 'https://api.tavily.com/extract'
 
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
@@ -124,4 +125,48 @@ export async function searchTavily(params: TavilySearchParams): Promise<WebSearc
 
   logger.debug(`Tavily search returned ${results.length} results`)
   return results
+}
+
+/**
+ * Fetches a single URL's content via the Tavily Extract API — a more robust alternative to a
+ * plain HTTP fetch + HTML-to-text pass for pages that are JS-rendered, paywalled, or otherwise
+ * resistant to simple scraping. Returns null on any failure (no API key, request failure, nothing
+ * extracted), so callers can treat it the same way a plain fetch failure is handled.
+ */
+export async function extractTavily(url: string): Promise<string | null> {
+  const { apiKey } = config.tavily
+  if (!apiKey) {
+    logger.warn(`Tavily extract was requested but TAVILY_API_KEY is not set (url: "${url}").`)
+    return null
+  }
+
+  const response = await fetchWithRetry(
+    TAVILY_EXTRACT_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: apiKey, urls: [url] })
+    },
+    url
+  )
+
+  if (!response) return null
+
+  if (!response.ok) {
+    logger.error(`Tavily extract API error: ${response.status}`)
+    return null
+  }
+
+  const data = (await response.json()) as {
+    results?: Array<{ url?: string; raw_content?: string | null }>
+    failed_results?: Array<{ url?: string; error?: string }>
+  }
+
+  const content = data.results?.[0]?.raw_content
+  if (!content) {
+    logger.warn(`Tavily extract returned no content for ${url}`)
+    return null
+  }
+
+  return content
 }
