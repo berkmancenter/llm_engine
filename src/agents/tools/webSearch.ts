@@ -147,18 +147,25 @@ interface SearchDomainResource {
 }
 
 /**
- * This conversation's `searchDomain`-type resources — a single-event conversation can designate whatever third-party domains are
- * relevant to that event's topic (e.g. a specific journal or agency), unrelated to any site the
- * community itself runs. Each resource's `url` can be a bare domain or a full URL; either way
- * this reduces it to a hostname, which is what Tavily's includeDomains expects.
+ * This conversation's `searchDomain`-type resources — not necessarily "the community's own
+ * site": a single-event conversation can designate whatever third-party domains are relevant to
+ * that event's topic (e.g. a specific journal or agency), unrelated to any site the community
+ * itself runs. Each resource's `url` can be a bare domain or a full URL; either way this reduces
+ * it to a hostname, which is what Tavily's includeDomains expects. Never throws — including on a
+ * malformed conversationId — so a lookup failure just means no domain scoping, not a broken turn.
  */
 async function getSearchDomainResources(conversationId: string): Promise<SearchDomainResource[]> {
-  const conversation = await Conversation.findById(conversationId)
-    .select('resources.type resources.url resources.description')
-    .lean()
-  return (conversation?.resources ?? [])
-    .filter((r) => r.type === 'searchDomain' && r.url)
-    .map((r) => ({ hostname: hostnameOf(r.url!), description: r.description }))
+  try {
+    const conversation = await Conversation.findById(conversationId)
+      .select('resources.type resources.url resources.description')
+      .lean()
+    return (conversation?.resources ?? [])
+      .filter((r) => r.type === 'searchDomain' && r.url)
+      .map((r) => ({ hostname: hostnameOf(r.url!), description: r.description }))
+  } catch (err) {
+    logger.warn(`webSearch: failed to look up searchDomain resources for conversation ${conversationId}: ${err}`)
+    return []
+  }
 }
 
 /**

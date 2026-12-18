@@ -109,10 +109,15 @@ export async function getSpreadsheetContext(sheetUrl: string, query?: string): P
 }
 
 async function findLiveSheets(conversationId: string): Promise<Resource[]> {
-  const conversation = await Conversation.findById(conversationId)
-    .select('resources.type resources.title resources.url resources.description')
-    .lean()
-  return (conversation?.resources ?? []).filter((r) => r.type === 'liveSheet' && r.url)
+  try {
+    const conversation = await Conversation.findById(conversationId)
+      .select('resources.type resources.title resources.url resources.description')
+      .lean()
+    return (conversation?.resources ?? []).filter((r) => r.type === 'liveSheet' && r.url)
+  } catch (err) {
+    logger.warn(`liveSpreadsheet: failed to look up liveSheet resources for conversation ${conversationId}: ${err}`)
+    return []
+  }
 }
 
 /**

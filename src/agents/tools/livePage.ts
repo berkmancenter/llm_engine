@@ -54,10 +54,15 @@ export async function getLivePageContext(url: string): Promise<string> {
 }
 
 async function findLivePages(conversationId: string): Promise<Resource[]> {
-  const conversation = await Conversation.findById(conversationId)
-    .select('resources.type resources.title resources.url resources.description')
-    .lean()
-  return (conversation?.resources ?? []).filter((r) => r.type === 'livePage' && r.url)
+  try {
+    const conversation = await Conversation.findById(conversationId)
+      .select('resources.type resources.title resources.url resources.description')
+      .lean()
+    return (conversation?.resources ?? []).filter((r) => r.type === 'livePage' && r.url)
+  } catch (err) {
+    logger.warn(`livePage: failed to look up livePage resources for conversation ${conversationId}: ${err}`)
+    return []
+  }
 }
 
 /**
