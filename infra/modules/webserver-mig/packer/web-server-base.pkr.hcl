@@ -94,6 +94,12 @@ source "googlecompute" "web_server_base" {
   machine_type = "e2-small"
   disk_size    = 20
 
+  # See the matching comment in web-server-release.pkr.hcl - same hazard,
+  # same fix: the 5m default can be shorter than GCP's image-registration
+  # wait, and Packer then fails the build (and leaks the build disk) even
+  # though the image finishes anyway.
+  state_timeout = "20m"
+
   # This project's network has no "default" VPC (network module creates
   # llm-engine-vpc instead) and webserver-mig's own instances have no
   # external IP - mirror both here, plus the iap-ssh tag the network
