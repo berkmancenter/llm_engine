@@ -454,14 +454,18 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
    * search returns only *other* past events (the live transcript is already in normal context).
    */
   let series: TopicRef | undefined
+  // activeConversationId is unconditional (not just under seriesHistory below) — it's what lets
+  // resource-driven tool factories (resource_search, read_spreadsheet, read_live_page) and
+  // web_search's domain guidance resolve this conversation's resources at all; without it they
+  // silently resolve to nothing even when configured.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let toolContext: Record<string, any> | undefined
+  const toolContext: Record<string, any> = { activeConversationId: this.conversation._id.toString() }
   if (this.agentConfig?.seriesHistory && this.conversation.topic) {
     const topicId = this.conversation.topic._id?.toString() ?? this.conversation.topic.toString()
     const topicDoc = await Topic.findById(topicId).select('_id name description').lean()
     if (topicDoc) {
       series = { id: topicDoc._id.toString(), name: topicDoc.name, description: topicDoc.description }
-      toolContext = { topics: [series], activeConversationId: this.conversation._id.toString() }
+      toolContext.topics = [series]
     }
   }
 
