@@ -57,13 +57,26 @@ const admin: ConversationType = {
       required: false,
       type: 'string',
       default: 'Admin'
+    },
+    {
+      name: 'scheduleSheetUrl',
+      label: 'Organization Schedule Spreadsheet URL',
+      description:
+        'A Google Sheet URL (shared "anyone with the link can view") listing the organization\'s event ' +
+        'schedule. Used for the weekly schedule review (Fridays) and snapshot (Mondays) digests; leave blank ' +
+        'to skip those.',
+      required: false,
+      type: 'string'
     }
   ],
   // internal
   agents: [
     {
       name: 'admin',
-      properties: [{ $ref: 'botName', as: 'agentConfig.botName' }]
+      properties: [
+        { $ref: 'botName', as: 'agentConfig.botName' },
+        { $ref: 'scheduleSheetUrl', as: 'agentConfig.scheduleSheetUrl' }
+      ]
     }
   ],
   channels: [{ name: 'chat' }],
