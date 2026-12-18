@@ -69,7 +69,8 @@ describe('getSpreadsheetContext', () => {
     await getSpreadsheetContext('https://docs.google.com/spreadsheets/d/sheet-123/edit#gid=456')
 
     expect(mockFetchUrlSafely).toHaveBeenCalledWith(
-      'https://docs.google.com/spreadsheets/d/sheet-123/export?format=csv&gid=456'
+      'https://docs.google.com/spreadsheets/d/sheet-123/export?format=csv&gid=456',
+      /text\/csv/i
     )
   })
 
@@ -110,10 +111,27 @@ describe('getSpreadsheetContext', () => {
     // except the final note.
     const lines = result.split('\n')
     const noteLine = lines.pop()!
-    expect(noteLine).toMatch(/^…\(\d+ more rows omitted — call again with `query` to find a specific row\)$/)
+    const omittedMatch = noteLine.match(/^…\((\d+) more rows omitted — call again with `query` to find a specific row\)$/)
+    expect(omittedMatch).not.toBeNull()
+    // 2000 real rows far exceeds MAX_ROWS (500) — the reported count has to reflect every row that
+    // never made it into the dump, not just however many of the first 500 didn't fit under the
+    // character cap. A count that only looked at the post-MAX_ROWS subset would wrongly report far
+    // fewer than ~1500 omitted here.
+    expect(Number(omittedMatch![1])).toBeGreaterThan(1500)
     for (const line of lines) {
       expect(line).toMatch(/^Event: Event \d+ \| Date: 2026-12-\d+$/)
     }
+  })
+
+  test('drops rows with more columns than the header rather than showing truncated data', async () => {
+    mockFetchUrlSafely.mockResolvedValue(
+      'Event,Date\nAI Policy Panel,2026-12-20\nBad Row,2026-12-21,extra,unescaped,comma\nOpen Mic,2026-12-22'
+    )
+
+    const result = await getSpreadsheetContext('https://docs.google.com/spreadsheets/d/sheet-123/edit')
+
+    expect(result).not.toContain('Bad Row')
+    expect(result).toBe('Event: AI Policy Panel | Date: 2026-12-20\nEvent: Open Mic | Date: 2026-12-22')
   })
 
   test('filters to rows matching query, case-insensitively against any cell', async () => {

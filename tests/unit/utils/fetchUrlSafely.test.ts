@@ -179,14 +179,32 @@ describe('fetchUrlSafely', () => {
     expect(result).toBeNull()
   })
 
-  it('accepts a text/csv content type', async () => {
+  it('rejects a text/csv content type by default', async () => {
     jest
       .spyOn(global, 'fetch')
       .mockResolvedValue(new Response('a,b\n1,2', { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8' } }))
 
     const result = await fetchUrlSafely('https://docs.google.com/spreadsheets/d/abc/export?format=csv')
 
+    expect(result).toBeNull()
+  })
+
+  it('accepts a text/csv content type when the caller opts in via allowedContentTypes', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response('a,b\n1,2', { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8' } }))
+
+    const result = await fetchUrlSafely('https://docs.google.com/spreadsheets/d/abc/export?format=csv', /text\/csv/i)
+
     expect(result).toBe('a,b\n1,2')
+  })
+
+  it('rejects an HTML response when the caller only opted into text/csv', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(htmlResponse('<p>hi</p>'))
+
+    const result = await fetchUrlSafely('https://example.com/page', /text\/csv/i)
+
+    expect(result).toBeNull()
   })
 
   it('rejects an oversized response', async () => {

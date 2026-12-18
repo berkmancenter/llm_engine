@@ -10,6 +10,7 @@ import type { Resource } from '../../types/index.types.js'
 // the other tools' per-result caps, just sized for a whole-sheet dump instead of a handful of results.
 const MAX_ROWS = 500
 const MAX_CONTEXT_CHARS = 16_000
+const CSV_CONTENT_TYPE = /text\/csv/i
 
 function buildExportUrl(spreadsheetId: string, gid?: string): string {
   const params = new URLSearchParams({ format: 'csv' })
@@ -48,16 +49,18 @@ function filterRows(rows: Record<string, string>[], query?: string): Record<stri
  * rows were left out instead of silently dropping them. A blind character cutoff was the actual
  * cause of a sheet appearing to "stop" partway through with no sign anything was missing; this
  * makes the gap visible to the model so it knows to retry with `query` rather than trust a dump
- * that quietly ended.
+ * that quietly ended. The omitted count is computed against the full non-empty row total, not
+ * just the post-MAX_ROWS subset — a sheet with more rows than MAX_ROWS would otherwise be able to
+ * report "0 omitted" simply because every row it bothered to look at happened to fit.
  */
 function formatRows(rows: Record<string, string>[]): string {
-  const nonEmptyRows = rows
-    .slice(0, MAX_ROWS)
-    .filter((row) => Object.values(row).some((value) => typeof value === 'string' && value.trim() !== ''))
+  const nonEmptyRows = rows.filter((row) =>
+    Object.values(row).some((value) => typeof value === 'string' && value.trim() !== '')
+  )
 
   if (nonEmptyRows.length === 0) return ''
 
-  const lines = nonEmptyRows.map((row) =>
+  const lines = nonEmptyRows.slice(0, MAX_ROWS).map((row) =>
     Object.entries(row)
       .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
       .map(([key, value]) => `${key}: ${value}`)
@@ -73,7 +76,7 @@ function formatRows(rows: Record<string, string>[]): string {
     shown++
   }
 
-  const omitted = lines.length - shown
+  const omitted = nonEmptyRows.length - shown
   return omitted > 0
     ? `${text}\n…(${omitted} more row${omitted === 1 ? '' : 's'} omitted — call again with \`query\` to find a specific row)`
     : text
@@ -93,7 +96,7 @@ export async function getSpreadsheetContext(sheetUrl: string, query?: string): P
     return ''
   }
 
-  const csv = await fetchUrlSafely(buildExportUrl(parsed.spreadsheetId, parsed.gid))
+  const csv = await fetchUrlSafely(buildExportUrl(parsed.spreadsheetId, parsed.gid), CSV_CONTENT_TYPE)
   if (!csv) {
     logger.warn(`liveSpreadsheet: could not fetch spreadsheet ${parsed.spreadsheetId}`)
     return ''
@@ -105,7 +108,17 @@ export async function getSpreadsheetContext(sheetUrl: string, query?: string): P
     return ''
   }
 
-  return formatRows(filterRows(parsedCsv.data, query))
+  // A row with more columns than the header (an unescaped comma in an unquoted cell) silently
+  // overflows into Papa's own __parsed_extra key rather than erroring — whichever mapped column
+  // it spilled from is truncated. Same hazard member.service.ts's CSV import guards against; drop
+  // those rows rather than show the model a value that may be wrong.
+  const truncationRiskRows = new Set(
+    (parsedCsv.errors ?? []).filter((e) => e.code === 'TooManyFields' && typeof e.row === 'number').map((e) => e.row)
+  )
+  const safeRows =
+    truncationRiskRows.size > 0 ? parsedCsv.data.filter((_, index) => !truncationRiskRows.has(index)) : parsedCsv.data
+
+  return formatRows(filterRows(safeRows, query))
 }
 
 async function findLiveSheets(conversationId: string): Promise<Resource[]> {

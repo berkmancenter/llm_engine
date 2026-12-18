@@ -8,6 +8,12 @@ const MAX_REDIRECTS = 3
 const MAX_BYTES = 10 * 1024 * 1024
 const TIMEOUT_MS = 15_000
 
+// The default stays HTML-only so every existing caller (chiefly the static-resource enrichment
+// path, which only knows how to parse HTML via htmlToPlainText) keeps its original guarantee.
+// A caller that wants something else (e.g. liveSpreadsheet.ts's CSV export) passes its own
+// allowlist explicitly rather than this function growing a globally wider default.
+const DEFAULT_ALLOWED_CONTENT_TYPES = /text\/html|application\/xhtml\+xml/i
+
 function ipv4ToInt(ip: string): number {
   return ip.split('.').reduce((acc, octet) => acc * 256 + Number(octet), 0)
 }
@@ -119,7 +125,7 @@ async function readBodyWithCap(response: Response): Promise<string | null> {
   return text
 }
 
-async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
+async function fetchUrlSafelyInner(rawUrl: string, allowedContentTypes: RegExp): Promise<string | null> {
   let currentUrl: URL
   try {
     currentUrl = new URL(rawUrl)
@@ -192,7 +198,7 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
     }
 
     const contentType = response.headers.get('content-type') ?? ''
-    if (!/text\/html|application\/xhtml\+xml|text\/csv/i.test(contentType)) {
+    if (!allowedContentTypes.test(contentType)) {
       logger.warn(`fetchUrlSafely: rejected content-type "${contentType}" for ${currentUrl}`)
       return null
     }
@@ -205,15 +211,19 @@ async function fetchUrlSafelyInner(rawUrl: string): Promise<string | null> {
 }
 
 /**
- * Fetches a fully user-controlled URL (HTML or CSV), with SSRF protections (scheme allowlist, a
- * DNS-rebinding-proof IP-range check pinned to the exact address connected to — re-applied on
- * every redirect hop since each is a new connection, size cap, timeout, content-type check).
- * Never throws — any failure degrades to `null`, so a caller can treat it as "nothing to show"
- * rather than a hard error.
+ * Fetches a fully user-controlled URL, with SSRF protections (scheme allowlist, a DNS-rebinding-
+ * proof IP-range check pinned to the exact address connected to — re-applied on every redirect
+ * hop since each is a new connection, size cap, timeout, content-type check). Defaults to
+ * HTML-only; pass `allowedContentTypes` to accept something else (e.g. `/text\/csv/i`) for a
+ * specific caller, rather than widening what every caller accepts. Never throws — any failure
+ * degrades to `null`, so a caller can treat it as "nothing to show" rather than a hard error.
  */
-export default async function fetchUrlSafely(rawUrl: string): Promise<string | null> {
+export default async function fetchUrlSafely(
+  rawUrl: string,
+  allowedContentTypes: RegExp = DEFAULT_ALLOWED_CONTENT_TYPES
+): Promise<string | null> {
   try {
-    return await fetchUrlSafelyInner(rawUrl)
+    return await fetchUrlSafelyInner(rawUrl, allowedContentTypes)
   } catch (err) {
     logger.warn(`fetchUrlSafely: unexpected error fetching ${rawUrl}: ${err}`)
     return null
