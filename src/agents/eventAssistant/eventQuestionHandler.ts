@@ -626,6 +626,9 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
     platforms: this.conversation.platforms,
     modelInfo: { llmModel: this.llmModel, llmPlatform: this.llmPlatform }
   })
+
+  const today = new Date().toISOString().slice(0, 10)
+  systemTemplate = `${systemTemplate}\n\nToday's date is ${today}.`
   let llmResponse: string
   if (tools.length > 0) {
     logger.debug(`Responding with tools enabled: [${toolNames.join(', ')}], systemTemplate: ${templateType}`)
@@ -633,6 +636,7 @@ export async function answerQuestion(userMessage, conversationHistory, options?)
     const toolSystemPrompt = await buildEventAssistantToolSystemPrompt(systemTemplate, topic, contextString, {
       hasWebSearch,
       series: series ? { name: series.name } : undefined,
+      today,
       voiceOutput: options?.voiceOutput
     })
     // The user mandate forces a web_search every uncertain turn — only relevant when web_search is
