@@ -1,10 +1,11 @@
 import admin from '../../../../src/agents/admin/agent.js'
 import Conversation from '../../../../src/models/conversation.model.js'
 
-const adminChannel = { name: 'admin' }
+const adminChannel = { name: 'chat', direct: false }
+const directChannel = { name: 'direct-topic1-user1', direct: true, participants: [] }
 
-function buildContext() {
-  return { conversation: { _id: 'admin-conv-id', channels: [adminChannel] } }
+function buildContext(channels: unknown[] = [adminChannel]) {
+  return { conversation: { _id: 'admin-conv-id', channels } }
 }
 
 function mockCreatedConversation(overrides: Record<string, unknown> = {}) {
@@ -53,6 +54,17 @@ describe('admin onConversationEvent', () => {
     expect(responses[0].message).toContain('edit the event')
     expect(responses[0].message).toContain('organizer: alice')
     expect(responses[0].message).toContain('/admin/eventAssistant/view/c1')
+  })
+
+  it('excludes a direct channel from the broadcast, so a stray DM on the host conversation cannot break this', async () => {
+    mockCreatedConversation()
+
+    const responses = await admin.onConversationEvent.call(buildContext([adminChannel, directChannel]), {
+      type: 'conversationCreated',
+      conversationId: 'c1'
+    })
+
+    expect(responses[0].channels).toEqual([adminChannel])
   })
 
   it('does not ask for resources again once some have been uploaded', async () => {

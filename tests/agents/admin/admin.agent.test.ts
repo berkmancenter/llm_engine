@@ -6,7 +6,7 @@ import adminAgentType from '../../../src/agents/admin/agent.js'
 
 setupIntTest()
 
-const adminChannel = { name: 'admin' }
+const adminChannel = { name: 'chat' }
 
 // Call the agent type's onConversationEvent directly, bound to a minimal agent context — same
 // approach numberCruncher.agent.test.ts uses to avoid the model wrapper's active/tracing guards.

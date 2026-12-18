@@ -4,13 +4,23 @@ import Conversation from '../../models/conversation.model.js'
 import { getConversationType } from '../../conversations/index.js'
 import missingRequirements from '../../services/eventSetup/missingRequirements.js'
 import emailService from '../../services/email.service.js'
-import type { ConversationEvent, IAgent } from '../../types/index.types.js'
+import type { ConversationEvent, IAgent, IChannel } from '../../types/index.types.js'
 
 // A literal ']' (or an unmatched '[') inside markdown link text closes the link early and
 // corrupts everything after it — escape both so untrusted text (a conversation name, an event
 // link's label) can't break the syntax it's being interpolated into.
 function escapeLinkText(text: string): string {
   return text.replace(/[[\]]/g, '\\$&')
+}
+
+/* This agent only ever posts to its one dedicated 'chat' channel (see conversations/admin.ts) —
+   never a DM. Broadcasting to the whole conversation.channels array unfiltered used to fail
+   authChannels' direct-channel participant check whenever the host conversation picked up a
+   direct channel too (this agent is never a participant in a human's DM), losing the
+   notification entirely. Selecting by name instead means anything else that ever ends up on this
+   conversation's channel list can't affect these notifications either way. */
+function broadcastChannels(channels: IChannel[]): IChannel[] {
+  return channels.filter((c) => c.name === 'chat')
 }
 
 /* Shared by handleConversationCreated and handleConversationStartingSoon below — both post
@@ -73,7 +83,7 @@ async function handleConversationCreated(this: IAgent, evt: ConversationEvent) {
       visible: true,
       message: lines.join('\n\n'),
       messageType: 'text' as const,
-      channels: this.conversation.channels
+      channels: broadcastChannels(this.conversation.channels)
     }
   ]
 }
@@ -104,7 +114,7 @@ async function handleConversationStartingSoon(this: IAgent, evt: ConversationEve
       visible: true,
       message: lines.join('\n\n'),
       messageType: 'text' as const,
-      channels: this.conversation.channels
+      channels: broadcastChannels(this.conversation.channels)
     }
   ]
 }
@@ -130,7 +140,7 @@ async function handleConversationStopped(this: IAgent, evt: ConversationEvent) {
         conversation.postEventAnalysis.summary
       }`,
       messageType: 'text' as const,
-      channels: this.conversation.channels
+      channels: broadcastChannels(this.conversation.channels)
     }
   ]
 }

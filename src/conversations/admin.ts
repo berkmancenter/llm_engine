@@ -66,7 +66,7 @@ const admin: ConversationType = {
       properties: [{ $ref: 'botName', as: 'agentConfig.botName' }]
     }
   ],
-  channels: [{ name: 'admin' }],
+  channels: [{ name: 'chat' }],
   adapters: {
     slack: {
       type: 'slack',
@@ -80,7 +80,7 @@ const admin: ConversationType = {
       },
       chatChannels: [
         {
-          name: 'admin',
+          name: 'chat',
           direction: Direction.BOTH
         }
       ]
