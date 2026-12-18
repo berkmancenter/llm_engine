@@ -18,30 +18,30 @@ describe('getDefaultEventAssistantToolNames', () => {
   test('returns web_search when provider is tavily and API key is non-empty', () => {
     config.webSearchProvider = 'tavily'
     config.tavily.apiKey = 'tvly-test-key'
-    expect(getDefaultEventAssistantToolNames()).toEqual(['web_search'])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page', 'web_search'])
   })
 
   test('returns web_search when provider is Tavily with mixed case', () => {
     config.webSearchProvider = 'Tavily'
     config.tavily.apiKey = 'abc'
-    expect(getDefaultEventAssistantToolNames()).toEqual(['web_search'])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page', 'web_search'])
   })
 
-  test('returns empty array when Tavily key is missing or whitespace', () => {
+  test('omits web_search, but still includes the resource-driven tools, when Tavily key is missing or whitespace', () => {
     config.webSearchProvider = 'tavily'
     config.tavily.apiKey = ''
-    expect(getDefaultEventAssistantToolNames()).toEqual([])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page'])
 
     config.tavily.apiKey = '   \t  '
-    expect(getDefaultEventAssistantToolNames()).toEqual([])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page'])
 
     config.tavily.apiKey = undefined as unknown as string
-    expect(getDefaultEventAssistantToolNames()).toEqual([])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page'])
   })
 
-  test('returns empty array when provider is not tavily even if key is set', () => {
+  test('omits web_search, but still includes the resource-driven tools, when provider is not tavily', () => {
     config.webSearchProvider = 'brave'
     config.tavily.apiKey = 'tvly-test-key'
-    expect(getDefaultEventAssistantToolNames()).toEqual([])
+    expect(getDefaultEventAssistantToolNames()).toEqual(['read_spreadsheet', 'read_live_page'])
   })
 })

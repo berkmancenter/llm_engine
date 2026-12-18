@@ -269,6 +269,141 @@ describe('resourceService.enrichResourceIfUrlChanged (via updateResources gating
 
     expect(reconciled[0].fileName).toBe(`${existingId}.pdf`)
   })
+
+  it('does not enrich a non-static resource, even with a url', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: 'Live Schedule' }), type: 'liveSheet' }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('Live Schedule')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('derives a fallback title for an untitled non-static resource, without fetching it', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://sheets.google.com/abc' }), type: 'liveSheet' }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('sheets.google.com/abc')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('extracts a real title/description for an untitled livePage resource, without caching a fileName', async () => {
+    mockFetchUrlSafely.mockResolvedValue(STATIC_PAGE_HTML)
+    mockGetChatPromptResponse.mockResolvedValue({
+      title: 'Community FAQ',
+      description: 'Answers to common questions about this event.'
+    })
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://docs.google.com/document/d/doc-123/edit' }), type: 'livePage' }]
+    )
+
+    expect(mockFetchUrlSafely).toHaveBeenCalledWith('https://docs.google.com/document/d/doc-123/export?format=html')
+    expect(reconciled[0].title).toBe('Community FAQ')
+    expect(reconciled[0].description).toBe('Answers to common questions about this event.')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('does not re-fetch a livePage resource that already has a title and description', async () => {
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [
+        {
+          ...baseResource({
+            url: 'https://docs.google.com/document/d/doc-123/edit',
+            title: 'Code of Conduct',
+            description: 'Community guidelines'
+          }),
+          type: 'livePage'
+        }
+      ]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].title).toBe('Code of Conduct')
+    expect(reconciled[0].description).toBe('Community guidelines')
+  })
+
+  it('falls back to a derived title for an untitled livePage resource when the fetch fails', async () => {
+    mockFetchUrlSafely.mockResolvedValue(null)
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [],
+      [{ ...baseResource({ title: '', url: 'https://docs.google.com/document/d/doc-123/edit' }), type: 'livePage' }]
+    )
+
+    expect(reconciled[0].title).toBe('docs.google.com/document/d/doc-123/edit')
+    expect(reconciled[0].fileName).toBeUndefined()
+  })
+
+  it('drops a stale cached fileName — and deletes the cache file — when switching a resource away from static', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({ _id: existingId, title: 'Was Static', fileName: `${existingId}.url.txt` })
+    const dir = path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${existingId}.url.txt`), 'stale cached text')
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Was Static', type: 'liveSheet' }), id: existingId.toString() }]
+    )
+
+    expect(mockFetchUrlSafely).not.toHaveBeenCalled()
+    expect(reconciled[0].fileName).toBeUndefined()
+    expect(fs.existsSync(path.join(dir, `${existingId}.url.txt`))).toBe(false)
+  })
+
+  it('drops a cached PDF fileName too — and deletes the file — when switching a resource away from static', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({ _id: existingId, title: 'Had A PDF', fileName: `${existingId}.pdf` })
+    const dir = path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${existingId}.pdf`), 'stale pdf bytes')
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Had A PDF', type: 'liveSheet' }), id: existingId.toString() }]
+    )
+
+    // A non-static resource is never embedded — a PDF left attached would otherwise keep being
+    // indexed and searchable via search_resources even though the resource is no longer static.
+    expect(reconciled[0].fileName).toBeUndefined()
+    expect(fs.existsSync(path.join(dir, `${existingId}.pdf`))).toBe(false)
+  })
+
+  it('re-enriches when a resource switches back to static with the same url it had while non-static', async () => {
+    mockFetchUrlSafely.mockResolvedValue(STATIC_PAGE_HTML)
+    mockGetChatPromptResponse.mockResolvedValue({ title: 'Fetched Title' })
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    // Never actually enriched while it was 'liveSheet' — no fileName, same url it'll have again.
+    const existing = baseResource({ _id: existingId, title: 'Back To Static', type: 'liveSheet' })
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Back To Static' }), id: existingId.toString() }]
+    )
+
+    // A bare url-equality check against `existing` would wrongly treat this as a no-op and leave
+    // the resource permanently un-enriched, since it was never enriched in the first place.
+    expect(mockFetchUrlSafely).toHaveBeenCalledWith('https://example.com/article')
+    expect(reconciled[0].fileName).toBe(`${existingId}.url.txt`)
+
+    fs.rmSync(path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID), { recursive: true, force: true })
+  })
 })
 
 describe('backfillPdfMetadata', () => {

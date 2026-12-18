@@ -790,6 +790,12 @@ export interface Resource {
   _id?: mongoose.Types.ObjectId
   source: 'speaker' | 'ai'
   category: 'required' | 'referenced' | 'suggested'
+  // 'static' (the default) is fetched once and embedded for search_resources; 'liveSheet' and
+  // 'livePage' are fetched fresh on every tool call instead (read_spreadsheet/read_live_page);
+  // 'searchDomain' scopes web_search's includeDomains rather than being fetched at all. May be
+  // absent on a resource saved before this field existed and read back via .lean() — treat a
+  // missing value the same as 'static'.
+  type?: 'static' | 'liveSheet' | 'livePage' | 'searchDomain'
   title: string
   authors?: string[]
   year?: string

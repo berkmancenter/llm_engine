@@ -1,4 +1,4 @@
-import { searchTavily } from '../../../src/agents/tools/tavilySearch.js'
+import { searchTavily, extractTavily } from '../../../src/agents/tools/tavilySearch.js'
 
 jest.setTimeout(20000)
 
@@ -47,6 +47,18 @@ describe('Tavily Search API Integration', () => {
       expect(Array.isArray(results)).toBe(true)
       expect(results.length).toBeGreaterThan(0)
     })
+
+    test('should include full page content when includeRawContent is set', async () => {
+      const results = await searchTavily({
+        query: 'Wikipedia artificial intelligence',
+        maxResults: 1,
+        includeRawContent: true
+      })
+
+      expect(results.length).toBeGreaterThan(0)
+      expect(typeof results[0].rawContent).toBe('string')
+      expect(results[0].rawContent!.length).toBeGreaterThan(0)
+    })
   })
 
   describe('searchTavily (no API key)', () => {
@@ -64,6 +76,30 @@ describe('Tavily Search API Integration', () => {
         const results = await searchFn({ query: 'test' })
         expect(Array.isArray(results)).toBe(true)
         expect(results).toHaveLength(0)
+      }
+
+      if (originalKey) process.env.TAVILY_API_KEY = originalKey
+    })
+  })
+  ;(hasApiKey ? describe : describe.skip)('extractTavily (requires TAVILY_API_KEY)', () => {
+    test('should return extracted content for a reachable URL', async () => {
+      const content = await extractTavily('https://en.wikipedia.org/wiki/Artificial_intelligence')
+
+      expect(typeof content).toBe('string')
+      expect(content!.length).toBeGreaterThan(0)
+    })
+  })
+
+  describe('extractTavily (no API key)', () => {
+    test('should return null when API key is missing', async () => {
+      const originalKey = process.env.TAVILY_API_KEY
+      delete process.env.TAVILY_API_KEY
+
+      const { extractTavily: extractFn } = await import('../../../src/agents/tools/tavilySearch.js')
+
+      if (!hasApiKey) {
+        const content = await extractFn('https://example.org')
+        expect(content).toBeNull()
       }
 
       if (originalKey) process.env.TAVILY_API_KEY = originalKey

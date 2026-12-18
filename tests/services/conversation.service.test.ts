@@ -2648,6 +2648,40 @@ describe('Conversation service methods', () => {
       expect(updated!.resources).toHaveLength(0)
     })
 
+    test('should persist a resource type and default it to static when omitted', async () => {
+      await conversationService.updateConversation(
+        {
+          id: conversation._id.toString(),
+          resources: [
+            {
+              source: 'speaker',
+              category: 'referenced',
+              type: 'liveSheet',
+              title: 'Event Schedule',
+              url: 'https://docs.google.com/spreadsheets/d/sheet-123/edit',
+              participantVisible: false
+            },
+            {
+              source: 'speaker',
+              category: 'required',
+              title: 'Introduction to AI',
+              participantVisible: true
+            }
+          ]
+        },
+        registeredUser
+      )
+
+      // A non-static type skips enrichUrlResource entirely, so this persists without ever
+      // fetching the url — the same reason this test needs no fetchUrlSafely mock.
+      const updated = await Conversation.findById(conversation._id)
+      expect(updated!.resources![0].type).toBe('liveSheet')
+      expect(updated!.resources![0].fileName).toBeUndefined()
+      // Confirms the Mongoose schema default actually applies through the real save/read path,
+      // not just when a document is constructed in memory.
+      expect(updated!.resources![1].type).toBe('static')
+    })
+
     test('should reject updates from users who do not own the event', async () => {
       const otherUser = { _id: new mongoose.Types.ObjectId(), role: 'participant' }
       await expect(

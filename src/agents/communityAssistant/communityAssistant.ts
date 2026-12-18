@@ -136,7 +136,15 @@ export default verify({
   },
   agentConfig: {
     enablePersonality: config.enableAgentPersonality,
-    tools: ['event_history', 'bkc_archive_wiki', 'member_bios', 'resource_search', 'web_search'] as string[],
+    tools: [
+      'event_history',
+      'bkc_archive_wiki',
+      'member_bios',
+      'resource_search',
+      'web_search',
+      'read_spreadsheet',
+      'read_live_page'
+    ] as string[],
     topicIds: [] as string[],
     notifications: [] as string[],
     streaming: undefined as boolean | undefined,
@@ -205,7 +213,10 @@ export default verify({
     const toolNames: string[] = this.agentConfig?.tools || []
     const topicIds: string[] = this.agentConfig?.topicIds || []
 
-    const toolContext = { topicIds, activeConversationId: conversationId }
+    const toolContext = {
+      topicIds,
+      activeConversationId: conversationId
+    }
 
     let personalityName: string | null = null
     if (this.agentConfig?.personality !== undefined) {

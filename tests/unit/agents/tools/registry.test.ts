@@ -23,6 +23,8 @@ describe('Tool Registry', () => {
     expect(registered).toContain('bkc_archive_wiki')
     expect(registered).toContain('member_bios')
     expect(registered).toContain('resource_search')
+    expect(registered).toContain('read_spreadsheet')
+    expect(registered).toContain('read_live_page')
   })
 
   test('should resolve web_search to tool instance', async () => {
@@ -93,7 +95,31 @@ describe('Tool Registry', () => {
 
   test('buildToolsGuidance returns web_search prompt for web_search', async () => {
     const guidance = await buildToolsGuidance(['web_search'])
-    expect(guidance).toContain(buildWebSearchPrompt())
+    expect(guidance).toContain(await buildWebSearchPrompt())
+  })
+
+  test('buildToolsGuidance passes a searchDomain resource through to the web_search prompt', async () => {
+    const user = await createUser('Web Search Domain Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Web Search Domain Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'searchDomain',
+            title: 'Our site',
+            url: 'example.org'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const guidance = await buildToolsGuidance(['web_search'], { activeConversationId: conversation._id.toString() })
+    expect(guidance).toContain('This conversation has designated site(s) especially relevant here: example.org')
   })
 
   test('buildToolsGuidance skips unknown tool names silently', async () => {
@@ -148,6 +174,105 @@ describe('Tool Registry', () => {
   test('resource_search factory returns empty array without activeConversationId in context', async () => {
     const tools = await getTools(['resource_search'], {})
     expect(tools).toHaveLength(0)
+  })
+
+  test('read_spreadsheet factory returns empty array without activeConversationId in context', async () => {
+    const tools = await getTools(['read_spreadsheet'])
+    expect(tools).toHaveLength(0)
+  })
+
+  test('read_spreadsheet factory returns empty array when the conversation has no liveSheet resource', async () => {
+    const user = await createUser('No Sheet Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation({ name: 'No Sheet Conversation' }, user, topic)
+
+    const tools = await getTools(['read_spreadsheet'], { activeConversationId: conversation._id.toString() })
+    expect(tools).toHaveLength(0)
+  })
+
+  test('read_spreadsheet factory resolves to a tool instance when a liveSheet resource is configured', async () => {
+    const user = await createUser('Sheet Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Sheet Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'liveSheet',
+            title: 'Event Schedule',
+            url: 'https://docs.google.com/spreadsheets/d/sheet-123/edit'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const tools = await getTools(['read_spreadsheet'], { activeConversationId: conversation._id.toString() })
+    expect(tools).toHaveLength(1)
+    expect(tools[0].name).toBe('read_spreadsheet')
+  })
+
+  test('buildToolsGuidance returns read_spreadsheet prompt when a liveSheet resource is configured', async () => {
+    const user = await createUser('Sheet Guidance Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Sheet Guidance Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'liveSheet',
+            title: 'Event Schedule',
+            url: 'https://docs.google.com/spreadsheets/d/sheet-123/edit'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const guidance = await buildToolsGuidance(['read_spreadsheet'], { activeConversationId: conversation._id.toString() })
+    expect(guidance).toContain('read_spreadsheet')
+    expect(guidance).toContain('Event Schedule')
+  })
+
+  test('buildToolsGuidance omits the read_spreadsheet section without activeConversationId in context', async () => {
+    const guidance = await buildToolsGuidance(['read_spreadsheet'])
+    expect(guidance).toBe('')
+  })
+
+  test('read_live_page factory returns empty array without activeConversationId in context', async () => {
+    const tools = await getTools(['read_live_page'])
+    expect(tools).toHaveLength(0)
+  })
+
+  test('read_live_page factory resolves to a tool instance when a livePage resource is configured', async () => {
+    const user = await createUser('Page Tester')
+    const topic = await createPublicTopic()
+    const conversation = await createConversation(
+      {
+        name: 'Page Conversation',
+        resources: [
+          {
+            source: 'speaker',
+            category: 'referenced',
+            type: 'livePage',
+            title: 'Code of Conduct',
+            url: 'https://docs.google.com/document/d/doc-123/edit'
+          }
+        ]
+      },
+      user,
+      topic
+    )
+
+    const tools = await getTools(['read_live_page'], { activeConversationId: conversation._id.toString() })
+    expect(tools).toHaveLength(1)
+    expect(tools[0].name).toBe('read_live_page')
   })
 
   test('open_threads factory returns list_open_threads when topicIds is provided', async () => {

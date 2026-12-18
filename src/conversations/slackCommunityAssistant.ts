@@ -80,7 +80,7 @@ const slackCommunityAssistant: ConversationType = {
       name: 'tools',
       label: 'Enabled Tools',
       description:
-        'Tool names the assistant can use. Available: web_search, event_history, bkc_archive_wiki, member_bio, resource_search. Defaults to all.',
+        "Tool names the assistant can use. Available: web_search, event_history, bkc_archive_wiki, member_bio, resource_search, read_spreadsheet, read_live_page. The last two, and web_search's domain restriction, are driven by this room's resources rather than a separate field here: add a resource with type liveSheet/livePage/searchDomain (via the resources editor) to activate them. Defaults to all.",
       required: false,
       type: 'object'
     },
