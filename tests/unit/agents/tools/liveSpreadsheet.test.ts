@@ -1,9 +1,11 @@
 import { jest } from '@jest/globals'
-import setupIntTest from '../../../utils/setupIntTest.js'
-import { createUser, createPublicTopic, createConversation } from '../../../utils/agentTestHelpers.js'
 
+/* A static import of agentTestHelpers.js (or setupIntTest.js) would transitively load the real
+   fetchUrlSafely.js before the mock below registers — under ESM a mock must be in place before
+   the first evaluation of its target anywhere in the import graph, so every import here is
+   dynamic, even the tier-1 tests that don't touch the mock. See openThreads.test.ts. */
 const mockFetchUrlSafely = jest.fn<(url: string) => Promise<string | null>>()
-jest.unstable_mockModule('../../../../src/utils/fetchUrlSafely.js', () => ({ default: mockFetchUrlSafely }))
+jest.unstable_mockModule('../src/utils/fetchUrlSafely.js', () => ({ default: mockFetchUrlSafely }))
 
 const {
   default: createLiveSpreadsheetTools,
@@ -11,6 +13,8 @@ const {
   buildLiveSpreadsheetToolPrompt,
   parseGoogleSheetUrl
 } = await import('../../../../src/agents/tools/liveSpreadsheet.js')
+const { default: setupIntTest } = await import('../../../utils/setupIntTest.js')
+const { createUser, createPublicTopic, createConversation } = await import('../../../utils/agentTestHelpers.js')
 
 setupIntTest()
 

@@ -96,7 +96,6 @@ describe('Tool Registry', () => {
   test('buildToolsGuidance returns web_search prompt for web_search', async () => {
     const guidance = await buildToolsGuidance(['web_search'])
     expect(guidance).toContain(await buildWebSearchPrompt())
-    expect(guidance).toContain(buildWebSearchPrompt())
   })
 
   test('buildToolsGuidance passes a searchDomain resource through to the web_search prompt', async () => {

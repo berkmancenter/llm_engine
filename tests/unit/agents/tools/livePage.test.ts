@@ -1,18 +1,31 @@
 import { jest } from '@jest/globals'
-import setupIntTest from '../../../utils/setupIntTest.js'
-import { createUser, createPublicTopic, createConversation } from '../../../utils/agentTestHelpers.js'
 
+/* A static import of agentTestHelpers.js (or setupIntTest.js) would transitively load the real
+   fetchUrlSafely.js/tavilySearch.js before the mocks below register — under ESM a mock must be
+   in place before the first evaluation of its target anywhere in the import graph, so every
+   import here is dynamic, even the tier-1 tests that don't touch either mock. See
+   openThreads.test.ts. */
 const mockFetchUrlSafely = jest.fn<(url: string) => Promise<string | null>>()
-jest.unstable_mockModule('../../../../src/utils/fetchUrlSafely.js', () => ({ default: mockFetchUrlSafely }))
+jest.unstable_mockModule('../src/utils/fetchUrlSafely.js', () => ({ default: mockFetchUrlSafely }))
 
 const mockExtractTavily = jest.fn<(url: string) => Promise<string | null>>()
-jest.unstable_mockModule('../../../../src/agents/tools/tavilySearch.js', () => ({ extractTavily: mockExtractTavily }))
+// webSearch.ts also imports searchTavily from this same module — it's pulled into this test
+// file's module graph transitively (via agentTestHelpers.js below), not by livePage.ts itself,
+// but the mock factory has to provide every real export or that unrelated import fails to link.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockSearchTavily = jest.fn<(...args: any[]) => Promise<any[]>>().mockResolvedValue([])
+jest.unstable_mockModule('../src/agents/tools/tavilySearch.js', () => ({
+  extractTavily: mockExtractTavily,
+  searchTavily: mockSearchTavily
+}))
 
 const {
   default: createLivePageTools,
   getLivePageContext,
   buildLivePageToolPrompt
 } = await import('../../../../src/agents/tools/livePage.js')
+const { default: setupIntTest } = await import('../../../utils/setupIntTest.js')
+const { createUser, createPublicTopic, createConversation } = await import('../../../utils/agentTestHelpers.js')
 
 setupIntTest()
 
