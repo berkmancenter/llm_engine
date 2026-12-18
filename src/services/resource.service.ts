@@ -250,12 +250,15 @@ async function enrichResourceIfUrlChanged(
 ): Promise<Resource> {
   // Only a 'static' resource (the default) goes through fetch/cache/embed — a liveSheet, livePage,
   // or searchDomain resource is read fresh by its own tool at query time instead (see
-  // agents/tools/liveSpreadsheet.ts, livePage.ts, webSearch.ts). Switching a resource away
-  // from 'static' has to drop whatever enrichUrlResource cached for it before, the same way
-  // dropping a url does below — otherwise updateResources' "nothing changed, carry the old
-  // fileName forward" reconciliation would keep treating the stale cache as current.
+  // agents/tools/liveSpreadsheet.ts, livePage.ts, webSearch.ts). Switching a resource away from
+  // 'static' has to drop whatever fileName it was carrying — PDF upload included, unlike the url-
+  // removal branch below where a PDF is deliberately left alone — because a non-static resource is
+  // never embedded at all; leaving a PDF's fileName in place would keep it searchable via
+  // search_resources even though the resource is no longer supposed to be static content. This
+  // also keeps updateResources' "nothing changed, carry the old fileName forward" reconciliation
+  // from treating the stale cache as current.
   if (resource.type && resource.type !== 'static') {
-    if (existing?.fileName && !existing.fileName.endsWith('.pdf')) {
+    if (existing?.fileName) {
       return { ...resource, fileName: undefined }
     }
     return resource
@@ -275,7 +278,12 @@ async function enrichResourceIfUrlChanged(
     return resource
   }
   if (existing?.fileName?.endsWith('.pdf')) return resource
-  if (existing && existing.url === resource.url) return resource
+  // Skipping re-enrichment on an unchanged url is only valid when `existing` was itself already
+  // static — a resource arriving here from a non-static type (switched back to 'static' with the
+  // same url text it had before) was never actually enriched, so comparing just the url would
+  // treat it as a no-op and leave it permanently un-enriched.
+  const existingWasStatic = !existing?.type || existing.type === 'static'
+  if (existing && existingWasStatic && existing.url === resource.url) return resource
 
   return enrichUrlResource(conversationId, existing?._id ? { ...resource, _id: existing._id } : resource)
 }

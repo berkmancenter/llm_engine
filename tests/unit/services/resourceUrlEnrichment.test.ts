@@ -299,6 +299,46 @@ describe('resourceService.enrichResourceIfUrlChanged (via updateResources gating
     expect(reconciled[0].fileName).toBeUndefined()
     expect(fs.existsSync(path.join(dir, `${existingId}.url.txt`))).toBe(false)
   })
+
+  it('drops a cached PDF fileName too — and deletes the file — when switching a resource away from static', async () => {
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    const existing = baseResource({ _id: existingId, title: 'Had A PDF', fileName: `${existingId}.pdf` })
+    const dir = path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${existingId}.pdf`), 'stale pdf bytes')
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Had A PDF', type: 'liveSheet' }), id: existingId.toString() }]
+    )
+
+    // A non-static resource is never embedded — a PDF left attached would otherwise keep being
+    // indexed and searchable via search_resources even though the resource is no longer static.
+    expect(reconciled[0].fileName).toBeUndefined()
+    expect(fs.existsSync(path.join(dir, `${existingId}.pdf`))).toBe(false)
+  })
+
+  it('re-enriches when a resource switches back to static with the same url it had while non-static', async () => {
+    mockFetchUrlSafely.mockResolvedValue(STATIC_PAGE_HTML)
+    mockGetChatPromptResponse.mockResolvedValue({ title: 'Fetched Title' })
+    const existingId = new (await import('mongoose')).default.Types.ObjectId()
+    // Never actually enriched while it was 'liveSheet' — no fileName, same url it'll have again.
+    const existing = baseResource({ _id: existingId, title: 'Back To Static', type: 'liveSheet' })
+
+    const reconciled = await resourceService.updateResources(
+      CONVERSATION_ID,
+      [existing],
+      [{ ...baseResource({ title: 'Back To Static' }), id: existingId.toString() }]
+    )
+
+    // A bare url-equality check against `existing` would wrongly treat this as a no-op and leave
+    // the resource permanently un-enriched, since it was never enriched in the first place.
+    expect(mockFetchUrlSafely).toHaveBeenCalledWith('https://example.com/article')
+    expect(reconciled[0].fileName).toBe(`${existingId}.url.txt`)
+
+    fs.rmSync(path.join(BACKGROUND_DOCS_BASE, CONVERSATION_ID), { recursive: true, force: true })
+  })
 })
 
 describe('backfillPdfMetadata', () => {
