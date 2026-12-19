@@ -74,6 +74,7 @@ describe('admin respond() — weekly schedule digest', () => {
   it('runs the schedule review on Friday at 15:00 Eastern', async () => {
     mockEasternWeekday.mockReturnValue(5)
     mockEasternHour.mockReturnValue(15)
+    mockWeekWindow.mockReturnValue(REVIEW_WINDOW)
     mockGetSpreadsheetContext.mockResolvedValue('')
 
     const responses = await admin.respond.call(buildContext())
@@ -85,6 +86,22 @@ describe('admin respond() — weekly schedule digest', () => {
   it('runs the schedule snapshot on Monday at 9:00 Eastern', async () => {
     mockEasternWeekday.mockReturnValue(1)
     mockEasternHour.mockReturnValue(9)
+    mockWeekWindow.mockReturnValue(SNAPSHOT_WINDOW)
+    mockGetSpreadsheetContext.mockResolvedValue('')
+
+    const responses = await admin.respond.call(buildContext())
+
+    expect(responses).toEqual([])
+    expect(mockGetSpreadsheetContext).toHaveBeenCalledWith(scheduleSheetUrl)
+  })
+
+  // A delayed run landing on Monday's own later 15:00 tick acts as a harmless retry
+  // opportunity for the snapshot (>= rather === on the hour check — see respond()'s own
+  // comment), rather than silently missing the week the way an exact-match would.
+  it('also runs the schedule snapshot on Monday at 15:00 Eastern (delayed-run tolerance)', async () => {
+    mockEasternWeekday.mockReturnValue(1)
+    mockEasternHour.mockReturnValue(15)
+    mockWeekWindow.mockReturnValue(SNAPSHOT_WINDOW)
     mockGetSpreadsheetContext.mockResolvedValue('')
 
     const responses = await admin.respond.call(buildContext())
@@ -95,7 +112,7 @@ describe('admin respond() — weekly schedule digest', () => {
 
   it.each([
     [5, 9],
-    [1, 15],
+    [5, 14],
     [3, 12]
   ])('no-ops on any other day/hour combination (day %i, hour %i)', async (weekday, hour) => {
     mockEasternWeekday.mockReturnValue(weekday)

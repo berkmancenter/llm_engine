@@ -4,13 +4,20 @@ import { defaultLLMModel, defaultLLMPlatform } from '../helpers/getModelChat.js'
 import { getChatPromptResponse } from '../helpers/llmChain.js'
 import { getSpreadsheetContext } from '../tools/liveSpreadsheet.js'
 import Conversation from '../../models/conversation.model.js'
-import Message from '../../models/message.model.js'
+import recentMessageExists from '../../utils/recentMessageExists.js'
 import { getConversationType } from '../../conversations/index.js'
 import missingRequirements from '../../services/eventSetup/missingRequirements.js'
 import emailService from '../../services/email.service.js'
 import { weekWindow, easternWeekday, easternHour, MS_PER_DAY, type WeekWindow } from './orgSchedule.js'
 import { AgentMessageActions } from '../../types/index.types.js'
 import type { ConversationEvent, IAgent, IChannel } from '../../types/index.types.js'
+
+// Shared by the cron expression (built below) and respond()'s own day/hour check, so the two
+// can never drift apart the way a hardcoded expression string and separate magic numbers could.
+const MONDAY = 1
+const FRIDAY = 5
+const SNAPSHOT_HOUR = 9
+const REVIEW_HOUR = 15
 
 type AgentWithLLM = IAgent & { getLLM: () => Promise<unknown> }
 
@@ -156,30 +163,24 @@ async function handleConversationStopped(this: IAgent, evt: ConversationEvent) {
 /* A retry after a mid-job kill happens within the cronAgent job's lockLifetime, far shorter
    than a day, so a digest of this responseKind already posted this recently is certainly this
    same tick re-running, not a legitimate new one — the next legitimate occurrence of either
-   tick is a week away either way. Same reasoning as numberCruncher's nightly-snapshot debounce. */
+   tick is a week away either way. Same reasoning as numberCruncher's nightly-snapshot debounce,
+   and the same shared recentMessageExists helper periodicAgent's own proactive-agent debounce
+   uses (see jobs/handlers/agent.ts) — see jobs/CLAUDE.md's "no natural per-tick id" guidance. */
 const DIGEST_DEBOUNCE_MS = 24 * 60 * 60 * 1000
-
-async function alreadyPostedDigest(this: IAgent, responseKind: string): Promise<boolean> {
-  const cutoff = new Date(Date.now() - DIGEST_DEBOUNCE_MS)
-  const recent = await Message.findOne({ conversation: this.conversation._id, responseKind, createdAt: { $gte: cutoff } })
-    .select('_id')
-    .lean()
-  return Boolean(recent)
-}
 
 const EVENT_SUMMARY_SELECT = 'name conversationType draft owner eventLinks resources topic properties scheduledTime'
 
 /* Shared by both weekly digests: platform conversations scheduled within `window`, padded a day
-   on each side since these boundaries are plain UTC-midnight approximations of Eastern-midnight
-   — the LLM does the precise date matching from each conversation's own scheduledTime, so a
-   little extra slack at the edges costs nothing. Fetched with every field buildEventSummaryLines
-   needs, so a matched event can carry the same links/resource reminder the lifecycle posts
-   already give an organizer. */
+   on each side — these boundaries are plain UTC-midnight approximations of Eastern-midnight, off
+   by at most the ~4-5h Eastern/UTC offset, and the LLM does the precise date matching from each
+   conversation's own scheduledTime anyway, so a full day of slack at each edge costs nothing.
+   Fetched with every field buildEventSummaryLines needs, so a matched event can carry the same
+   links/resource reminder the lifecycle posts already give an organizer. */
 async function findCandidateConversations(window: WeekWindow) {
   return Conversation.find({
     scheduledTime: {
       $gte: new Date(new Date(`${window.startIso}T00:00:00Z`).getTime() - MS_PER_DAY),
-      $lte: new Date(new Date(`${window.endIso}T00:00:00Z`).getTime() + 2 * MS_PER_DAY)
+      $lte: new Date(new Date(`${window.endIso}T00:00:00Z`).getTime() + MS_PER_DAY)
     }
   })
     .select(EVENT_SUMMARY_SELECT)
@@ -194,8 +195,13 @@ function formatHostedConversations(conversations: { name: string; scheduledTime?
     .join('\n')
 }
 
+/* Case/whitespace-insensitive: the LLM is asked to copy a candidate's name verbatim, but a
+   harmless casing or trailing-space difference shouldn't be enough to silently drop the
+   matched event's reminder — only an actual paraphrase/retitling still misses. */
 function findConversationByName(conversations: { name: string }[], name?: string) {
-  return name ? conversations.find((c) => c.name === name) : undefined
+  if (!name) return undefined
+  const normalized = name.trim().toLowerCase()
+  return conversations.find((c) => c.name.trim().toLowerCase() === normalized)
 }
 
 /* Appends the same links/missing-requirements/resources reminder the lifecycle posts give an
@@ -211,7 +217,7 @@ const SCHEDULE_REVIEW_SYSTEM_PROMPT = `You are reviewing an organization's sched
 
 **Worth hosting** means anything that is actually a live, interactive group gathering — a public talk, panel, Q&A session, or a meeting/discussion. It does NOT include something that isn't a live gathering at all — a personal calendar block, a deadline or reminder, a holiday, or a pure logistics line item.
 
-For each event in the schedule that falls within the given date range, decide whether it is worth hosting and give one short reason. Also check whether a conversation has already been created on this platform for it — match by event name and date similarity, a platform conversation does not need an exact title match, just a clear correspondence (same topic, same approximate date). If the schedule gives a start time — whether in its own column or combined with the date — include it; omit it if no time is given. List only events you can actually identify from the schedule — do not invent events.`
+For each event in the schedule that falls within the given date range, decide whether it is worth hosting and give one short reason. Also check whether a conversation has already been created on this platform for it — match by event name and date similarity, a platform conversation does not need an exact title match, just a clear correspondence (same topic, same approximate date). When you do find a match, copy \`matchedConversationName\` **exactly** as it appears under "Conversations already hosted on this platform" — do not paraphrase, retitle, or abbreviate it. If the schedule gives a start time — whether in its own column or combined with the date — include it; omit it if no time is given. List only events you can actually identify from the schedule — do not invent events.`
 
 const scheduleReviewSchema = z.object({
   events: z.array(
@@ -246,58 +252,105 @@ function formatEventDateTime(date: string, startTime?: string): string {
   return parts.length > 0 ? ` (${parts.join(', ')})` : ''
 }
 
-/* Friday-afternoon behavior: previews next week's events from the configured org schedule
-   sheet and flags which look worth hosting here. Read-only reporting — event creation from
-   this is a later feature. */
-export async function buildScheduleReviewResponse(this: AgentWithLLM) {
-  if (await alreadyPostedDigest.call(this, 'weeklyScheduleReview')) return []
+interface WeeklyDigestEvent {
+  eventName: string
+  date: string
+  startTime?: string
+  suitableForPlatform?: boolean
+  reason?: string
+  hostedHere?: boolean
+  matchedConversationName?: string
+  isDraft?: boolean
+}
 
-  const scheduleSheetUrl = this.agentConfig?.scheduleSheetUrl as string | undefined
+interface WeeklyDigestConfig {
+  responseKind: string
+  weekOffset: 0 | 1
+  headerLabel: string
+  systemPrompt: string
+  userTemplate: string
+  schema: z.ZodTypeAny
+  buildLine: (event: WeeklyDigestEvent) => string
+}
+
+/* Shared by both weekly digests (buildScheduleReviewResponse/buildScheduleSnapshotResponse
+   below) — they differ only in the prompt, schema, and per-event line, which each supplies via
+   `config`; everything else (debounce, fetching the sheet and candidate conversations in
+   parallel, the one structured LLM call, formatting the result into a Slack message) is
+   identical. `agent` is taken as a plain argument rather than bound via `this` so TypeScript can
+   infer `config`'s type normally — generic inference through `Function.prototype.call` is weak. */
+async function runWeeklyDigest(agent: AgentWithLLM, config: WeeklyDigestConfig) {
+  const alreadyPosted = await recentMessageExists(
+    { conversation: agent.conversation._id, responseKind: config.responseKind },
+    DIGEST_DEBOUNCE_MS
+  )
+  if (alreadyPosted) return []
+
+  const scheduleSheetUrl = agent.agentConfig?.scheduleSheetUrl as string | undefined
   if (!scheduleSheetUrl) return []
-  const schedule = await getSpreadsheetContext(scheduleSheetUrl)
+
+  const window = weekWindow(config.weekOffset)
+  // Independent of each other — fetched concurrently rather than one after the other.
+  const [schedule, candidates] = await Promise.all([
+    getSpreadsheetContext(scheduleSheetUrl),
+    findCandidateConversations(window)
+  ])
   if (!schedule) return []
 
-  const window = weekWindow(1)
-  const candidates = await findCandidateConversations(window)
-
-  const llm = await this.getLLM()
+  const llm = await agent.getLLM()
   const result = (await getChatPromptResponse(
     llm,
-    SCHEDULE_REVIEW_SYSTEM_PROMPT,
-    'Date range to review: {label}\n\n{schedule}\n\nConversations already hosted on this platform:\n{hosted}',
+    config.systemPrompt,
+    config.userTemplate,
     { label: window.label, schedule, hosted: formatHostedConversations(candidates) },
     undefined,
-    scheduleReviewSchema
-  )) as z.infer<typeof scheduleReviewSchema>
+    config.schema
+  )) as { events: WeeklyDigestEvent[] }
 
   if (result.events.length === 0) return []
 
   const lines = result.events.map((e) => {
-    const match =
-      e.hostedHere && e.matchedConversationName ? ` — hosted as "${escapeLinkText(e.matchedConversationName)}"` : ''
-    const line = `${e.suitableForPlatform ? ':white_check_mark:' : ':heavy_minus_sign:'} *${escapeLinkText(
-      e.eventName
-    )}*${formatEventDateTime(e.date, e.startTime)}${match}`
     const matched = e.hostedHere ? findConversationByName(candidates, e.matchedConversationName) : undefined
-    return appendEventSummary(line, matched)
+    return appendEventSummary(config.buildLine(e), matched)
   })
 
   return [
     {
       visible: true,
-      message: `:calendar: *Schedule review — ${toUsDate(window.startIso)} – ${toUsDate(window.endIso)}*\n\n${lines.join(
-        '\n'
-      )}`,
+      message: `:calendar: *${config.headerLabel} — ${toUsDate(window.startIso)} – ${toUsDate(
+        window.endIso
+      )}*\n\n${lines.join('\n')}`,
       messageType: 'text' as const,
-      responseKind: 'weeklyScheduleReview',
-      channels: broadcastChannels(this.conversation.channels)
+      responseKind: config.responseKind,
+      channels: broadcastChannels(agent.conversation.channels)
     }
   ]
 }
 
+/* Friday-afternoon behavior: previews next week's events from the configured org schedule
+   sheet and flags which look worth hosting here. Read-only reporting — event creation from
+   this is a later feature. */
+export async function buildScheduleReviewResponse(this: AgentWithLLM) {
+  return runWeeklyDigest(this, {
+    responseKind: 'weeklyScheduleReview',
+    weekOffset: 1,
+    headerLabel: 'Schedule review',
+    systemPrompt: SCHEDULE_REVIEW_SYSTEM_PROMPT,
+    userTemplate: 'Date range to review: {label}\n\n{schedule}\n\nConversations already hosted on this platform:\n{hosted}',
+    schema: scheduleReviewSchema,
+    buildLine: (e) => {
+      const match =
+        e.hostedHere && e.matchedConversationName ? ` — hosted as "${escapeLinkText(e.matchedConversationName)}"` : ''
+      return `${e.suitableForPlatform ? ':white_check_mark:' : ':heavy_minus_sign:'} *${escapeLinkText(
+        e.eventName
+      )}*${formatEventDateTime(e.date, e.startTime)}${match}`
+    }
+  })
+}
+
 const SCHEDULE_SNAPSHOT_SYSTEM_PROMPT = `You are comparing an organization's schedule of this week's events against the list of conversations already hosted on this platform, to flag which scheduled events already have a matching conversation here.
 
-Match by event name and date similarity — a platform conversation does not need an exact title match, just a clear correspondence (same topic, same approximate date). If the schedule gives a start time — whether in its own column or combined with the date — include it; omit it if no time is given. List only events you can actually identify from the schedule — do not invent events.`
+Match by event name and date similarity — a platform conversation does not need an exact title match, just a clear correspondence (same topic, same approximate date). When you do find a match, copy \`matchedConversationName\` **exactly** as it appears under "Conversations already hosted on this platform" — do not paraphrase, retitle, or abbreviate it. If the schedule gives a start time — whether in its own column or combined with the date — include it; omit it if no time is given. List only events you can actually identify from the schedule — do not invent events.`
 
 const scheduleSnapshotSchema = z.object({
   events: z.array(
@@ -318,49 +371,22 @@ const scheduleSnapshotSchema = z.object({
 /* Monday-morning behavior: snapshots this week's events from the configured org schedule
    sheet, cross-referenced against conversations already hosted on this platform. */
 export async function buildScheduleSnapshotResponse(this: AgentWithLLM) {
-  if (await alreadyPostedDigest.call(this, 'weeklyScheduleSnapshot')) return []
-
-  const scheduleSheetUrl = this.agentConfig?.scheduleSheetUrl as string | undefined
-  if (!scheduleSheetUrl) return []
-  const schedule = await getSpreadsheetContext(scheduleSheetUrl)
-  if (!schedule) return []
-
-  const window = weekWindow(0)
-  const candidates = await findCandidateConversations(window)
-
-  const llm = await this.getLLM()
-  const result = (await getChatPromptResponse(
-    llm,
-    SCHEDULE_SNAPSHOT_SYSTEM_PROMPT,
-    'Date range: {label}\n\nOrg schedule:\n{schedule}\n\nConversations already hosted on this platform:\n{hosted}',
-    { label: window.label, schedule, hosted: formatHostedConversations(candidates) },
-    undefined,
-    scheduleSnapshotSchema
-  )) as z.infer<typeof scheduleSnapshotSchema>
-
-  if (result.events.length === 0) return []
-
-  const lines = result.events.map((e) => {
-    let marker = ':heavy_minus_sign:'
-    if (e.hostedHere) marker = e.isDraft ? ':memo:' : ':white_check_mark:'
-    const match =
-      e.hostedHere && e.matchedConversationName ? ` — hosted as "${escapeLinkText(e.matchedConversationName)}"` : ''
-    const line = `${marker} *${escapeLinkText(e.eventName)}*${formatEventDateTime(e.date, e.startTime)}${match}`
-    const matched = e.hostedHere ? findConversationByName(candidates, e.matchedConversationName) : undefined
-    return appendEventSummary(line, matched)
-  })
-
-  return [
-    {
-      visible: true,
-      message: `:calendar: *This week's schedule — ${toUsDate(window.startIso)} – ${toUsDate(
-        window.endIso
-      )}*\n\n${lines.join('\n')}`,
-      messageType: 'text' as const,
-      responseKind: 'weeklyScheduleSnapshot',
-      channels: broadcastChannels(this.conversation.channels)
+  return runWeeklyDigest(this, {
+    responseKind: 'weeklyScheduleSnapshot',
+    weekOffset: 0,
+    headerLabel: "This week's schedule",
+    systemPrompt: SCHEDULE_SNAPSHOT_SYSTEM_PROMPT,
+    userTemplate:
+      'Date range: {label}\n\nOrg schedule:\n{schedule}\n\nConversations already hosted on this platform:\n{hosted}',
+    schema: scheduleSnapshotSchema,
+    buildLine: (e) => {
+      let marker = ':heavy_minus_sign:'
+      if (e.hostedHere) marker = e.isDraft ? ':memo:' : ':white_check_mark:'
+      const match =
+        e.hostedHere && e.matchedConversationName ? ` — hosted as "${escapeLinkText(e.matchedConversationName)}"` : ''
+      return `${marker} *${escapeLinkText(e.eventName)}*${formatEventDateTime(e.date, e.startTime)}${match}`
     }
-  ]
+  })
 }
 
 const LIFECYCLE_HANDLERS = {
@@ -383,8 +409,10 @@ export default verify({
     /* Standard cron fields match independently, so this fires at all four combinations of
        {9:00, 15:00} x {Mon, Fri} a week — the framework supports only one cron trigger per
        agent (see numberCruncher/agent.ts), so respond() below checks which specific tick it
-       got and runs the matching weekly digest, no-opping on the other two incidental ticks. */
-    cron: { expression: '0 9,15 * * 1,5', timezone: 'America/New_York' }
+       got and runs the matching weekly digest, no-opping on the other two incidental ticks.
+       Built from the same MONDAY/FRIDAY/SNAPSHOT_HOUR/REVIEW_HOUR constants respond() checks
+       against, so the two can never silently drift apart. */
+    cron: { expression: `0 ${SNAPSHOT_HOUR},${REVIEW_HOUR} * * ${MONDAY},${FRIDAY}`, timezone: 'America/New_York' }
   },
   llmTemplateVars: undefined,
   defaultLLMTemplates: undefined,
@@ -419,8 +447,13 @@ export default verify({
     const weekday = easternWeekday(now)
     const hour = easternHour(now)
 
-    if (weekday === 5 && hour === 15) return buildScheduleReviewResponse.call(this)
-    if (weekday === 1 && hour === 9) return buildScheduleSnapshotResponse.call(this)
+    /* >= rather than ===: a job delayed past its scheduled hour (a backlog, a mid-job kill and
+       retry landing in the next hour) should still run that day's digest instead of silently
+       missing a whole week — the debounce inside runWeeklyDigest is what stops this from ever
+       double-posting, including Monday's own later 15:00 tick acting as a harmless retry
+       opportunity if the 9:00 run itself failed. */
+    if (weekday === FRIDAY && hour >= REVIEW_HOUR) return buildScheduleReviewResponse.call(this)
+    if (weekday === MONDAY && hour >= SNAPSHOT_HOUR) return buildScheduleSnapshotResponse.call(this)
     return []
   }
 })
