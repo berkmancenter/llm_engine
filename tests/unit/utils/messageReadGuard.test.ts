@@ -34,10 +34,10 @@ const ALLOWED: Record<string, string> = {
   'services/transcript.service.ts': 'transcript channel only; not hideable',
   'jobs/handlers/transcript.ts': 'transcript channel only; not hideable',
   'jobs/handlers/conversation.ts': 'transcript channel existence and count',
-  'jobs/handlers/agent.ts': "the agent's own last message",
   'agents/helpers/transcript.ts': 'transcript channel only; not hideable',
   'agents/eventAssistant/eventAssistant.ts': 'escalation lookup of one message by id (known follow-up)',
-  'agents/admin/agent.ts': 'weekly-digest debounce: existence check only (_id), no message text',
+  'utils/recentMessageExists.ts':
+    'shared debounce helper (periodicAgent proactive-agent debounce, admin weekly-digest debounce): existence check only (_id), no message text',
   'adapters/slack/index.ts': 'adapter bookkeeping: thread ids, source ids',
   'adapters/zoom.ts': 'adapter bookkeeping: ids and parents only'
 }
