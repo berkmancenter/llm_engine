@@ -1,6 +1,6 @@
 import logger from '../../config/logger.js'
 import Agent from '../../models/user.model/agent.model/index.js'
-import Message from '../../models/message.model.js'
+import recentMessageExists from '../../utils/recentMessageExists.js'
 import messageService, { agentResponseToMessageData } from '../../services/message.service.js'
 import resourceService from '../../services/resource.service.js'
 import schedule from '../schedule.js'
@@ -69,52 +69,55 @@ const agentResponse = async (job) => {
 }
 const periodicAgent = async (job) => {
   const { agentId } = job.attrs.data
-  logger.debug(`Agenda activation ${agentId}`)
-  const agent = await Agent.findOne({ _id: agentId }).exec()
-  /* Both cases below mean this recurring schedule has outlived the agent it was created for
-     (deleted, or stopped) — normally schedulePeriodicAgent's/stopAgent's cancel calls remove
-     it at that point, but if that cancel was ever missed (a partial failure mid-cleanup, a
-     doc deleted without going through the service), the schedule keeps firing this handler
-     on every tick forever. `agent.evaluate()` itself returns undefined for an inactive agent
-     (see Agent.evaluate's `if (!this.active) return`), which would otherwise throw reading
-     `.action` off it below. Since a job document is shared by every recurrence, cancelling it
-     here self-heals any already-orphaned schedule instead of repeating the failure forever;
-     cancelling both names is harmless when the other doesn't match. */
-  if (!agent || !agent.active) {
-    logger.warn(
-      `${agent ? 'Found inactive' : 'Could not find'} agent ${agentId}; cancelling orphaned ${job.attrs.name} schedule`
-    )
-    await schedule.cancelPeriodicAgent(agentId)
-    await schedule.cancelCronAgent(agentId)
-    return
-  }
+  try {
+    logger.debug(`Agenda activation ${agentId}`)
+    const agent = await Agent.findOne({ _id: agentId }).exec()
+    /* Both cases below mean this recurring schedule has outlived the agent it was created for
+       (deleted, or stopped) — normally schedulePeriodicAgent's/stopAgent's cancel calls remove
+       it at that point, but if that cancel was ever missed (a partial failure mid-cleanup, a
+       doc deleted without going through the service), the schedule keeps firing this handler
+       on every tick forever. `agent.evaluate()` itself returns undefined for an inactive agent
+       (see Agent.evaluate's `if (!this.active) return`), which would otherwise throw reading
+       `.action` off it below. Since a job document is shared by every recurrence, cancelling it
+       here self-heals any already-orphaned schedule instead of repeating the failure forever;
+       cancelling both names is harmless when the other doesn't match. */
+    if (!agent || !agent.active) {
+      logger.warn(
+        `${agent ? 'Found inactive' : 'Could not find'} agent ${agentId}; cancelling orphaned ${job.attrs.name} schedule`
+      )
+      await schedule.cancelPeriodicAgent(agentId)
+      await schedule.cancelCronAgent(agentId)
+      return
+    }
 
-  // evaluate() and respond() each populate conversation.messages/channels themselves on every
-  // call, so only the conversation ref needs loading here.
-  await agent.populate('conversation')
-  logger.debug(`periodicAgent handler ${agent._id} - ${agent.conversation._id!.toString()}`)
+    // evaluate() and respond() each populate conversation.messages/channels themselves on every
+    // call, so only the conversation ref needs loading here.
+    await agent.populate('conversation')
+    logger.debug(`periodicAgent handler ${agent._id} - ${agent.conversation._id!.toString()}`)
 
-  const agentEvaluation = await agent.evaluate()
-  if (agentEvaluation.action === AgentMessageActions.CONTRIBUTE) {
-    if (agent.triggers?.periodic?.proactive) {
-      const lastOwnMessage = await Message.findOne({ conversation: agent.conversation._id, owner: agent._id })
-        .sort({ createdAt: -1 })
-        .select('createdAt')
-        .lean()
-      const sinceLastMessage = lastOwnMessage?.createdAt ? Date.now() - lastOwnMessage.createdAt.getTime() : Infinity
-      if (sinceLastMessage < PROACTIVE_RESPONSE_DEBOUNCE_MS) {
-        logger.debug(`periodicAgent handler ${agent._id} - responded ${sinceLastMessage}ms ago, skipping`)
-        return
+    const agentEvaluation = await agent.evaluate()
+    if (agentEvaluation.action === AgentMessageActions.CONTRIBUTE) {
+      if (agent.triggers?.periodic?.proactive) {
+        const respondedRecently = await recentMessageExists(
+          { conversation: agent.conversation._id, owner: agent._id },
+          PROACTIVE_RESPONSE_DEBOUNCE_MS
+        )
+        if (respondedRecently) {
+          logger.debug(`periodicAgent handler ${agent._id} - responded within the debounce window, skipping`)
+          return
+        }
+      }
+      const responses = await agent.respond()
+      for (const response of responses) {
+        if (response.messageType === 'resources') {
+          await resourceService.addResources(response.message as Resource[], agent.conversation._id!.toString())
+        } else {
+          await handleAgentResponse(response, agent)
+        }
       }
     }
-    const responses = await agent.respond()
-    for (const response of responses) {
-      if (response.messageType === 'resources') {
-        await resourceService.addResources(response.message as Resource[], agent.conversation._id!.toString())
-      } else {
-        await handleAgentResponse(response, agent)
-      }
-    }
+  } catch (error) {
+    logger.error(`periodicAgent handler failed for agent ${agentId}`, error)
   }
 }
 const agentHandlers = {
